@@ -1,0 +1,7 @@
+,Test reward,Avg queue (cars),Avg wait (steps/car),Throughput (cars/ep),Switches / ep,Episodes to converge,Train time (s)
+DQN,-533.8 ± 4.7,2.034,1.443,279.0,63.5,224.0,230.9
+Q-Learning,-551.7 ± 25.5,2.081,1.476,279.0,67.7,248.0,6.0
+REINFORCE,-577.7 ± 38.6,2.318,1.646,278.7,57.1,592.0,86.0
+Random,-1550.1 ± 0.0,6.741,4.784,272.7,101.0,,0.0
+Fixed-time (2 steps),-1045.4 ± 0.0,4.237,2.993,276.0,99.0,,0.0
+Longest-queue rule,-553.0 ± 0.0,1.567,1.111,279.5,119.8,,0.0

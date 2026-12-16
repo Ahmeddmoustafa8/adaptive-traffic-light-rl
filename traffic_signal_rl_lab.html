@@ -1,0 +1,1013 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Traffic Signal RL Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<style>
+/* VOICE  work: a technical demo for an exam panel, precise and calm
+   IDEA   a city traffic-control room: the junction on the big screen, the controller cabinet beside it
+   PICTURE the live top-down intersection at night, cars queueing and signal heads changing
+   COLOUR  night asphalt #0e1115, panels #161a20, signal green/amber/red, one colour per controller
+   TYPE    Overpass (highway-sign lettering) for everything, weights 400/600/800
+   LAYOUT  laptop: junction left, cabinet right, chart under; phone: title, junction, controls, metrics */
+:root{color-scheme:dark;--bg:#0e1115;--panel:#161a20;--panel2:#1c2129;--line:#2a313b;--ink:#eef1f5;--mute:#a3adba;--amber:#f5b83d;--green:#3ccf7f;--red:#f05a52;--dqn:#4da3ff;--ql:#2ec4b6;--rf:#ff8a3d;--lqr:#c3b1ff;--fix:#8d97a5;--rnd:#5f6a78}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Overpass,"Segoe UI",Arial,sans-serif;overflow-x:clip}
+h1,h2,h3{margin:0;line-height:1.08;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:clamp(26px,3.2vw,36px);font-weight:800}
+h3{font-size:18px;font-weight:800}
+p{margin:0}
+.wrap{max-width:1280px;margin:0 auto;padding:0 max(3vw,16px)}
+.mute{color:var(--mute)}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+button,select,input{font:inherit}
+.btn{min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-weight:600;cursor:pointer}
+.btn:hover{border-color:#46505d}
+.btn:focus-visible,.ctl:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+.btn.primary{background:var(--amber);border-color:var(--amber);color:#1a1205}
+.btn.primary:hover{background:#ffc95c}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{border-bottom:1px solid var(--line);background:linear-gradient(180deg,#131820,var(--bg))}
+.top .wrap{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 32px;padding-top:28px;padding-bottom:22px}
+.top h1{font-size:clamp(30px,4vw,46px);font-weight:800}
+.top p{max-width:62ch;margin-top:8px;color:var(--mute)}
+.lights{display:flex;gap:8px;margin-bottom:14px}
+.lights i{width:14px;height:14px;border-radius:50%;display:block}
+.status{font-size:14px;color:var(--mute);display:flex;align-items:center;gap:8px}
+.status b{width:8px;height:8px;border-radius:50%;background:var(--amber);display:inline-block}
+.status.ok b{background:var(--green)}
+</style>
+<header class="top">
+  <div class="wrap">
+    <div>
+      <div class="lights" aria-hidden="true"><i style="background:var(--red)"></i><i style="background:var(--amber)"></i><i style="background:var(--green)"></i></div>
+      <h1>Traffic Signal RL Lab</h1>
+      <p>Our three trained agents — DQN, Q-Learning and REINFORCE — controlling a busy four-way junction live, next to the fixed timer most cities still use. Look inside the Q-table, then try to beat the AI yourself.</p>
+    </div>
+    <p class="status" id="status"><b></b><span>Loading the trained agents…</span></p>
+  </div>
+</header>
+
+<style>
+.sim{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;padding-top:24px}
+@media(max-width:900px){.sim{grid-template-columns:minmax(0,1fr)}}
+.stage{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.cv{position:relative;width:100%;aspect-ratio:1/1;max-height:720px;background:#0b0e12}
+.cv canvas{position:absolute;inset:0;width:100%;height:100%}
+.hud{position:absolute;left:14px;top:12px;display:flex;flex-direction:column;gap:2px;pointer-events:none}
+.hud .who{font-weight:800;font-size:20px}
+.hud .step{font-size:14px;color:var(--mute)}
+.chartbox{border-top:1px solid var(--line);padding:14px 16px 10px}
+.chartbox .head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;font-size:14px;color:var(--mute)}
+.chartbox .head b{color:var(--ink)}
+.key{display:inline-flex;align-items:center;gap:6px}
+.key i{width:18px;height:3px;border-radius:2px;display:inline-block}
+.fig{position:relative;height:150px;margin-top:6px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:12px Overpass,Arial,sans-serif;fill:var(--mute)}
+</style>
+<main class="wrap">
+<section class="sim" aria-label="Simulator">
+  <div class="stage">
+    <div class="cv" id="cvbox">
+      <canvas id="cv" aria-label="Top-down view of the intersection with queued cars and traffic lights"></canvas>
+      <div class="hud"><span class="who" id="hudWho">DQN</span><span class="step num" id="hudStep">Step 0 / 200</span></div>
+    </div>
+    <div class="chartbox">
+      <div class="head"><span><b>Cars waiting over this episode</b></span>
+        <span><span class="key"><i id="keyCur" style="background:var(--dqn)"></i><span id="keyCurName">DQN</span></span>&nbsp;&nbsp;<span class="key"><i style="background:var(--fix);height:2px"></i>Fixed timer, same traffic</span></span></div>
+      <div class="fig"><svg id="live" role="img" aria-label="Cars waiting at each step"></svg></div>
+    </div>
+  </div>
+
+<style>
+.cab{display:flex;flex-direction:column;gap:16px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px}
+.panel h3{margin-bottom:12px}
+.ctls{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ctl{min-height:56px;text-align:left;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);cursor:pointer;display:flex;gap:10px;align-items:center}
+.ctl .sw{width:10px;height:28px;border-radius:3px;flex:none}
+.ctl span{display:flex;flex-direction:column;line-height:1.2}
+.ctl b{font-size:15px}
+.ctl small{font-size:13px;color:var(--mute)}
+.ctl[aria-pressed=true]{border-color:var(--ink);background:#232a34}
+.ctl.base b{font-weight:600}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.speed{display:flex;align-items:center;gap:10px;flex:1 1 180px}
+.speed label{font-size:14px;color:var(--mute);white-space:nowrap}
+input[type=range]{flex:1;accent-color:var(--amber);height:44px}
+.mets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.met{background:var(--panel2);border-radius:10px;padding:10px 12px}
+.met small{display:block;font-size:13px;color:var(--mute);line-height:1.25}
+.met b{font-size:26px;font-weight:800;display:block;margin-top:2px}
+.met em{font-style:normal;font-size:13px;color:var(--mute)}
+.vs{margin-top:10px;font-size:14px;color:var(--mute)}
+.vs b{color:var(--ink)}
+@media(max-width:420px){.mets{grid-template-columns:repeat(2,minmax(0,1fr))}.ctls{grid-template-columns:1fr}}
+</style>
+  <div class="cab">
+    <div class="panel">
+      <h3>Controller</h3>
+      <div class="ctls" id="ctls" role="group" aria-label="Choose the controller"></div>
+    </div>
+    <div class="panel">
+      <div class="bar">
+        <button class="btn primary" id="play" style="min-width:104px">Play</button>
+        <button class="btn" id="stepB" title="One step (→)">Step</button>
+        <button class="btn" id="reset" title="Restart this traffic (R)">Restart</button>
+        <button class="btn" id="newT">New traffic</button>
+        <div class="speed"><label for="spd">Speed <span id="spdV" class="num">2×</span></label><input id="spd" type="range" min="0" max="5" step="1" value="1"></div>
+      </div>
+      <p class="mute" style="font-size:13px;margin-top:8px">Space plays or pauses, → steps, R restarts. Traffic <span id="seedV" class="num"></span></p>
+    </div>
+    <div class="panel">
+      <h3>Live metrics</h3>
+      <div class="mets">
+        <div class="met"><small>Episode reward</small><b class="num" id="mR">0</b></div>
+        <div class="met"><small>Cars waiting now</small><b class="num" id="mQ">0</b></div>
+        <div class="met"><small>Avg wait per car</small><b class="num" id="mW">0.00</b><em>steps</em></div>
+        <div class="met"><small>Light switches</small><b class="num" id="mS">0</b></div>
+        <div class="met"><small>Cars served</small><b class="num" id="mP">0</b></div>
+        <div class="met"><small>Cars arrived</small><b class="num" id="mA">0</b></div>
+      </div>
+      <p class="vs" id="vs"></p>
+    </div>
+  </div>
+</section>
+
+<style>
+.brain{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1fr);gap:24px;margin-top:24px;align-items:stretch}
+@media(max-width:900px){.brain{grid-template-columns:minmax(0,1fr)}}
+.rows{display:flex;flex-direction:column;gap:8px}
+.row{display:grid;grid-template-columns:92px minmax(0,1fr) 54px;gap:10px;align-items:center;font-size:14px}
+.row .tr{height:12px;background:var(--panel2);border-radius:6px;overflow:hidden}
+.row .tr i{display:block;height:100%;border-radius:6px;transition:width .25s}
+.row .v{text-align:right}
+.chip{display:inline-flex;align-items:center;gap:8px;font-size:14px;padding:6px 10px;border-radius:999px;background:var(--panel2);margin-top:12px}
+.chip i{width:10px;height:10px;border-radius:50%}
+.choice{font-size:22px;font-weight:800;margin:4px 0 6px}
+.why{font-size:14px;color:var(--mute)}
+.opt{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:10px 12px;border-radius:10px;background:var(--panel2);border:1px solid transparent;margin-top:8px}
+.opt.on{border-color:var(--amber)}
+.opt span{font-size:14px}
+.opt b{font-size:16px}
+.sets{display:flex;flex-direction:column}
+.sets label{display:flex;justify-content:space-between;font-size:14px;margin-top:6px}
+.sets input{flex:none;width:100%;height:36px}
+.brain{align-items:start}
+</style>
+<section class="brain" aria-label="Inside the agent">
+  <div class="panel">
+    <h3>What the agent sees</h3>
+    <p class="why" style="margin-bottom:12px">The 5-value state: cars in each lane (÷20) and which road is green.</p>
+    <div class="rows" id="obs"></div>
+    <div class="chip" id="phaseChip"><i style="background:var(--green)"></i><span>North–South is green</span></div>
+  </div>
+  <div class="panel">
+    <h3>What it decides</h3>
+    <p class="choice" id="choice">—</p>
+    <p class="why" id="why">Press Play or Step to watch a decision.</p>
+    <div id="opts"></div>
+  </div>
+  <div class="panel">
+    <h3>Traffic settings</h3>
+    <p class="why" style="margin-bottom:6px">The agents were trained at 0.45 / 0.25 / 2. Other values test how well they generalise.</p>
+    <div class="sets">
+      <label for="aNS">N–S arrivals per lane <b class="num" id="aNSv">0.45</b></label><input id="aNS" type="range" min="0.05" max="0.6" step="0.05" value="0.45">
+      <label for="aEW">E–W arrivals per lane <b class="num" id="aEWv">0.25</b></label><input id="aEW" type="range" min="0.05" max="0.6" step="0.05" value="0.25">
+      <label for="pen">Switch penalty <b class="num" id="penV">2</b></label><input id="pen" type="range" min="0" max="6" step="0.5" value="2">
+    </div>
+    <button class="btn" id="trained" style="margin-top:8px;width:100%">Back to the training setting</button>
+  </div>
+</section>
+
+
+<style>
+.qt{margin-top:48px;padding-top:32px;border-top:1px solid var(--line)}
+.qthead p{color:var(--mute);margin-top:6px;max-width:72ch}
+.qtgrid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:24px;margin-top:20px;align-items:start}
+@media(max-width:980px){.qtgrid{grid-template-columns:minmax(0,1fr)}}
+.maps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+@media(max-width:560px){.maps{grid-template-columns:minmax(0,1fr)}}
+.map h3{font-size:16px;margin-bottom:8px;display:flex;align-items:center;gap:8px}
+.map h3 i{width:10px;height:10px;border-radius:50%;background:var(--green)}
+.mapcv{position:relative;width:100%;aspect-ratio:1/1}
+.mapcv canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+.qlegend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:12px}
+.qlegend span{display:inline-flex;align-items:center;gap:6px}
+.qlegend i{width:14px;height:14px;border-radius:3px;display:inline-block}
+.qstat{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.qstat div{background:var(--panel2);border-radius:10px;padding:8px 12px;font-size:13px;color:var(--mute)}
+.qstat b{display:block;font-size:20px;color:var(--ink)}
+.tip{position:fixed;z-index:10;pointer-events:none;background:#0b0e12;border:1px solid #46505d;border-radius:10px;padding:8px 10px;font-size:13px;line-height:1.45;max-width:260px;opacity:0;transition:opacity .12s}
+.tip b{color:var(--ink)}
+.eq{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.eqr{display:grid;grid-template-columns:86px minmax(0,1fr);gap:10px;align-items:baseline;font-size:14px;padding:8px 10px;border-radius:10px;background:var(--panel2)}
+.eqr>span:first-child{color:var(--mute);font-size:13px}
+.eqr code{font:14px/1.5 ui-monospace,Consolas,monospace;color:var(--ink);overflow-wrap:anywhere}
+.eqr.hl{outline:1px solid var(--ql)}
+.eqr.eqres code{color:var(--ql);font-weight:700}
+.offp{margin-top:12px;font-size:14px;color:var(--mute);border-left:3px solid var(--ql);padding:2px 0 2px 12px}
+.offp b{color:var(--ink)}
+</style>
+<section class="qt" aria-label="Inside the Q-table">
+  <div class="qthead"><h2>Inside Q-Learning: the trained Q-table</h2>
+    <p>Every square is one row of the table: cars waiting on North–South (up) against cars waiting on East–West (right), once for each light phase. Its colour is the action the agent picks there; stronger colour means it is more sure. The white ring follows the junction above, live. Hover or tap a square to read its two Q-values.</p></div>
+  <div class="qtgrid">
+    <div class="panel">
+      <div class="maps">
+        <div class="map"><h3><i></i>When North–South is green</h3><div class="mapcv"><canvas id="qm0" aria-label="Q-table policy map when North-South is green"></canvas></div></div>
+        <div class="map"><h3><i></i>When East–West is green</h3><div class="mapcv"><canvas id="qm1" aria-label="Q-table policy map when East-West is green"></canvas></div></div>
+      </div>
+      <div class="qlegend">
+        <span><i style="background:#3fb8af"></i>Picks green for North–South</span>
+        <span><i style="background:#f2a541"></i>Picks green for East–West</span>
+        <span><i style="background:#1c2129;border:1px solid #2a313b"></i>Never seen in training</span>
+        <span><i style="background:transparent;border:2px solid #fff;border-radius:50%"></i>Where the junction is now</span>
+      </div>
+      <div class="qstat">
+        <div><b class="num" id="qsVis">—</b>of 882 rows visited in training</div>
+        <div><b class="num">α 0.1 · γ 0.9</b>learning rate · discount</div>
+        <div><b class="num" id="qsRow">—</b>current row</div>
+      </div>
+    </div>
+    <div class="panel">
+      <h3>The update, with this step’s numbers</h3>
+      <p class="why" style="margin-bottom:10px" id="eqHint">Press Play or Step on the junction above.</p>
+      <div class="eq" id="eq"></div>
+      <p class="offp">The table on this page is frozen after training. This panel shows the change Q-Learning <b>would</b> make from the step that just happened. Because Q-Learning is <b>off-policy</b>, it can learn from any controller’s move — even yours.</p>
+    </div>
+  </div>
+</section>
+<div class="tip" id="tip"></div>
+
+<style>
+.ch{margin-top:48px;padding-top:32px;border-top:1px solid var(--line)}
+.chhead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px}
+.chhead p{color:var(--mute);margin-top:6px;max-width:64ch}
+.chctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chctl label{font-size:14px;color:var(--mute)}
+.duel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:20px}
+@media(max-width:760px){.duel{grid-template-columns:minmax(0,1fr)}}
+.side{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.side .cv{max-height:520px}
+.sidehd{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.sidehd b{font-size:18px;font-weight:800}
+.sidehd .sc{font-size:22px;font-weight:800}
+.sidehd small{display:block;font-size:12px;color:var(--mute);text-align:right;font-weight:400}
+.pads{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px 16px 16px}
+.pad{min-height:64px;border-radius:12px;border:2px solid var(--line);background:var(--panel2);color:var(--ink);font-weight:800;font-size:16px;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;touch-action:manipulation}
+.pad small{font-weight:400;font-size:12px;color:var(--mute)}
+.pad[aria-pressed=true]{border-color:var(--green);background:#16301f}
+.pad:disabled{opacity:.45;cursor:default}
+.aiinfo{padding:12px 16px 16px;font-size:14px;color:var(--mute);min-height:92px}
+.aiinfo b{color:var(--ink)}
+.prog{height:6px;background:var(--panel2);border-radius:3px;overflow:hidden;margin-top:16px}
+.prog i{display:block;height:100%;width:0;background:var(--amber);transition:width .2s}
+.cd{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:96px;font-weight:800;color:var(--amber);background:rgba(11,14,18,.55);opacity:0;pointer-events:none;transition:opacity .2s}
+.cd.on{opacity:1}
+.verdict{margin-top:20px;display:none}
+.verdict.on{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:24px}
+@media(max-width:900px){.verdict.on{grid-template-columns:minmax(0,1fr)}}
+.vbig{font-size:clamp(24px,3vw,32px);font-weight:800;line-height:1.15}
+.vt{width:100%;margin-top:14px}
+.vt td,.vt th{padding:8px 10px}
+.best{font-size:14px;color:var(--mute);margin-top:10px}
+</style>
+<section class="ch" aria-label="Human versus AI challenge" id="challenge">
+  <div class="chhead">
+    <div><h2>Challenge: can you beat the AI?</h2>
+      <p>You run one junction. The trained agent runs an identical one with exactly the same cars arriving. 120 steps. Fewer waiting cars and fewer needless switches win. Keys: <b>↑</b> North–South, <b>→</b> East–West, <b>Space</b> switch.</p></div>
+    <div class="chctl">
+      <label for="opp">Opponent</label>
+      <select id="opp"><option value="qlearning" selected>Q-Learning</option><option value="dqn">DQN</option><option value="reinforce">REINFORCE</option></select>
+      <label for="pace">Pace</label>
+      <select id="pace"><option value="650">Relaxed</option><option value="420" selected>Normal</option><option value="250">Fast</option></select>
+      <button class="btn primary" id="chGo">Start challenge</button>
+    </div>
+  </div>
+  <div class="prog"><i id="chProg"></i></div>
+  <div class="duel">
+    <div class="side">
+      <div class="sidehd"><b>You</b><span><span class="sc num" id="hR">0</span><small>reward</small></span></div>
+      <div class="cv" id="hBox"><canvas id="hCv" aria-label="Your junction"></canvas><div class="cd" id="cd">3</div></div>
+      <div class="pads">
+        <button class="pad" id="padNS" aria-pressed="true" disabled>Green North–South<small>↑ key</small></button>
+        <button class="pad" id="padEW" aria-pressed="false" disabled>Green East–West<small>→ key</small></button>
+      </div>
+    </div>
+    <div class="side">
+      <div class="sidehd"><b id="aName" style="color:var(--ql)">Q-Learning</b><span><span class="sc num" id="aR">0</span><small>reward</small></span></div>
+      <div class="cv" id="aBox"><canvas id="aCv" aria-label="The agent's junction"></canvas></div>
+      <div class="aiinfo" id="aInfo">The agent waits for you to press <b>Start challenge</b>.</div>
+    </div>
+  </div>
+  <div class="verdict" id="verdict">
+    <div>
+      <p class="vbig" id="vBig"></p>
+      <table class="vt"><thead><tr><th></th><th>Reward</th><th>Wait / car</th><th>Switches</th></tr></thead><tbody id="vBody"></tbody></table>
+      <p class="best" id="vBest"></p>
+    </div>
+    <div class="overlay">
+      <div class="chartbox head" style="border:0;padding:0"><b>Cars waiting, step by step</b></div>
+      <div class="fig"><svg id="vChart" role="img" aria-label="Cars waiting at each step for you, the agent and the fixed timer"></svg></div>
+      <div class="legend" id="vLeg"></div>
+    </div>
+  </div>
+</section>
+
+<style>
+.race{margin-top:48px;padding-top:32px;border-top:1px solid var(--line)}
+.racehead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px}
+.racehead p{color:var(--mute);margin-top:6px;max-width:64ch}
+.racectl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+select{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);padding:0 12px;font-size:16px}
+.board{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:24px;margin-top:20px}
+@media(max-width:900px){.board{grid-template-columns:minmax(0,1fr)}}
+.lb{display:flex;flex-direction:column;gap:6px}
+.lbh,.lbr{display:grid;grid-template-columns:28px minmax(110px,1.1fr) minmax(0,1.6fr) 74px 62px 62px;gap:10px;align-items:center}
+.lbh{font-size:13px;color:var(--mute);padding:0 12px}
+.lbh span:nth-child(n+4){text-align:right}
+.lbr{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:15px}
+.lbr .rk{font-weight:800;color:var(--mute)}
+.lbr .nm{font-weight:700;display:flex;align-items:center;gap:8px}
+.lbr .nm i{width:10px;height:10px;border-radius:3px;flex:none}
+.lbr .tr{height:14px;background:var(--panel2);border-radius:7px;overflow:hidden}
+.lbr .tr i{display:block;height:100%;border-radius:7px}
+.lbr .r{text-align:right;font-weight:800}
+.lbr .s{text-align:right;color:var(--mute)}
+@media(max-width:600px){.lbh{display:none}.lbr{grid-template-columns:22px minmax(0,1fr) 70px;row-gap:6px}.lbr .tr{grid-column:2/4}.lbr .s{display:none}}
+.finding{font-size:17px;margin-top:14px;max-width:70ch}
+.overlay{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.overlay .fig{height:300px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute);margin-top:6px}
+</style>
+<section class="race" aria-label="Head to head">
+  <div class="racehead">
+    <div><h2>Head to head on identical traffic</h2>
+      <p>All six controllers face exactly the same arriving cars. Higher reward is better: it counts every waiting car each step plus the cost of every light change.</p></div>
+    <div class="racectl">
+      <label for="nEp" class="mute" style="font-size:14px">Episodes</label>
+      <select id="nEp"><option value="1">1</option><option value="10">10</option><option value="50" selected>50</option></select>
+      <button class="btn primary" id="race">Run on new traffic</button>
+    </div>
+  </div>
+  <div class="board">
+    <div>
+      <div class="lb" id="lb"></div>
+      <p class="finding" id="finding"></p>
+    </div>
+    <div class="overlay">
+      <div class="chartbox head" style="border:0;padding:0"><b>Cars waiting, first episode</b></div>
+      <div class="fig"><svg id="ov" role="img" aria-label="Cars waiting over time for each controller"></svg></div>
+      <div class="legend" id="legend"></div>
+    </div>
+  </div>
+</section>
+
+<style>
+.learn{margin-top:48px;padding-top:32px;border-top:1px solid var(--line)}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px}
+@media(max-width:900px){.cards{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.card .tag{font-size:14px;font-weight:600}
+.card p{color:var(--mute);font-size:15px}
+.card code{font:14px/1.5 ui-monospace,Consolas,monospace;color:var(--ink);background:var(--panel2);padding:8px 10px;border-radius:8px;display:block;overflow-wrap:anywhere}
+.mdp{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:16px}
+@media(max-width:700px){.mdp{grid-template-columns:minmax(0,1fr)}}
+.mdp div{border-left:3px solid var(--amber);padding:4px 0 4px 14px}
+.mdp b{display:block;font-size:15px}
+.mdp span{color:var(--mute);font-size:15px}
+</style>
+<section class="learn" aria-label="How the agents work">
+  <h2>Three course algorithms, one problem</h2>
+  <div class="mdp">
+    <div><b>State</b><span>4 lane queues ÷ 20 + current light phase</span></div>
+    <div><b>Action</b><span>Green to North–South or to East–West</span></div>
+    <div><b>Reward</b><span>−(cars waiting) − 2 for every light change</span></div>
+  </div>
+  <div class="cards">
+    <div class="card"><span class="tag" style="color:var(--dqn)">Lecture 17 · deep, value-based</span><h3>DQN</h3>
+      <p>A 5 → 64 → 64 → 2 network estimates the value of each action. Experience replay and a target network keep learning stable.</p>
+      <code>Q(s,a) ≈ r + γ · max Q_target(s′,a′)</code></div>
+    <div class="card"><span class="tag" style="color:var(--ql)">Lectures 16–17 · tabular, value-based</span><h3>Q-Learning</h3>
+      <p>A table of 882 situations (cars on each road × light). Each step nudges one entry towards the reward plus the best next value.</p>
+      <code>Q(s,a) ← Q(s,a) + α[r + γ max Q(s′,a′) − Q(s,a)]</code></div>
+    <div class="card"><span class="tag" style="color:var(--rf)">Lecture 18 · policy gradient</span><h3>REINFORCE</h3>
+      <p>A network outputs the probability of each action. After each episode, actions followed by high returns become more likely.</p>
+      <code>θ ← θ + α Σ ∇log π(aₜ|sₜ) · Gₜ</code></div>
+  </div>
+</section>
+
+<style>
+.res{margin-top:48px;padding-top:32px;border-top:1px solid var(--line);padding-bottom:48px}
+.tbl{overflow-x:auto;margin-top:16px;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:15px;background:var(--panel)}
+th,td{padding:10px 14px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{font-size:13px;color:var(--mute);font-weight:600}
+tr:last-child td{border-bottom:0}
+tr.best td{background:#1d2633}
+td.b{opacity:.75}
+.src{font-size:13px;color:var(--mute);margin-top:10px}
+footer{border-top:1px solid var(--line);padding:20px 0 32px;font-size:14px;color:var(--mute)}
+</style>
+<section class="res" aria-label="Experiment results">
+  <h2>DQN won the full experiment</h2>
+  <p class="mute" style="margin-top:6px;max-width:70ch">Each algorithm trained 3 times (seeds 42, 7, 123) for 800 episodes, then tested on 50 unseen episodes. Mean ± standard deviation across the 3 runs.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Method</th><th>Test reward</th><th>Wait / car</th><th>Switches</th><th>Episodes to converge</th><th>Train time</th></tr></thead>
+    <tbody>
+      <tr class="best"><td><b>DQN</b></td><td class="num"><b>−533.8 ± 4.7</b></td><td class="num">1.44</td><td class="num">63.5</td><td class="num">224</td><td class="num">231 s</td></tr>
+      <tr><td>Q-Learning</td><td class="num">−551.7 ± 25.5</td><td class="num">1.48</td><td class="num">67.7</td><td class="num">248</td><td class="num">6 s</td></tr>
+      <tr><td>REINFORCE</td><td class="num">−577.7 ± 38.6</td><td class="num">1.65</td><td class="num">57.1</td><td class="num">592</td><td class="num">86 s</td></tr>
+      <tr><td class="b">Longest-queue rule</td><td class="num">−553.0</td><td class="num">1.11</td><td class="num">119.8</td><td class="num">—</td><td class="num">—</td></tr>
+      <tr><td class="b">Fixed timer</td><td class="num">−1045.4</td><td class="num">2.99</td><td class="num">99.0</td><td class="num">—</td><td class="num">—</td></tr>
+      <tr><td class="b">Random</td><td class="num">−1550.1</td><td class="num">4.78</td><td class="num">101.0</td><td class="num">—</td><td class="num">—</td></tr>
+    </tbody></table></div>
+  <p class="src">Source: evaluate.py, results/summary_pretty.csv. This page runs the seed-42 models; its random traffic differs from Python's, so its numbers vary a little from the table.</p>
+</section>
+</main>
+<footer><div class="wrap">Advanced Machine Learning term project · Adaptive traffic light control with reinforcement learning · Code: traffic_rl (env.py, agent.py, tabular_agents.py, reinforce_agent.py)</div></footer>
+
+<script>
+/* core.js - traffic environment + controllers, mirrors env.py / agents in the project */
+(function (root) {
+  "use strict";
+
+  // Same settings as config.py
+  const TRAINED = { maxQueue: 20, arrival: [0.45, 0.45, 0.25, 0.25], passRate: 1, switchPenalty: 2, episodeLength: 200 };
+
+  // Small seeded random generator (mulberry32) so every controller can see identical traffic
+  function rng(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // TrafficLightEnv, step for step as in env.py
+  class Env {
+    constructor(cfg, seed) { this.cfg = Object.assign({}, TRAINED, cfg || {}); this.seed = seed; this.reset(); }
+    reset() {
+      this.rand = rng(this.seed);
+      this.q = [0, 0, 0, 0]; this.phase = 0; this.t = 0;
+      this.stats = { reward: 0, queueSum: 0, arrivals: 0, passed: 0, switches: 0, dropped: 0 };
+      return this.obs();
+    }
+    obs() { const m = this.cfg.maxQueue; return [this.q[0] / m, this.q[1] / m, this.q[2] / m, this.q[3] / m, this.phase]; }
+    step(action) {
+      const c = this.cfg;
+      // 1) arrivals
+      const arr = [0, 0, 0, 0];
+      for (let i = 0; i < 4; i++) {
+        if (this.rand() < c.arrival[i]) {
+          if (this.q[i] < c.maxQueue) { this.q[i]++; arr[i] = 1; } else { this.stats.dropped++; arr[i] = 1; }
+        }
+      }
+      // 2) switch
+      const switched = action !== this.phase;
+      this.phase = action;
+      // 3) green lanes discharge
+      const lanes = action === 0 ? [0, 1] : [2, 3];
+      const passed = [0, 0, 0, 0];
+      for (const l of lanes) { const k = Math.min(this.q[l], c.passRate); this.q[l] -= k; passed[l] = k; }
+      // 4) reward
+      const total = this.q[0] + this.q[1] + this.q[2] + this.q[3];
+      const reward = -total - (switched ? c.switchPenalty : 0);
+      this.t++;
+      const s = this.stats;
+      s.reward += reward; s.queueSum += total; s.passed += passed[0] + passed[1] + passed[2] + passed[3];
+      s.arrivals += arr[0] + arr[1] + arr[2] + arr[3]; s.switches += switched ? 1 : 0;
+      return { obs: this.obs(), reward, done: this.t >= c.episodeLength, arrivals: arr, passed, switched, total };
+    }
+  }
+
+  // ---------- neural nets (Linear-ReLU-Linear-ReLU-Linear) ----------
+  function forward(layers, x) {
+    let h = x;
+    layers.forEach((L, i) => {
+      const out = L.b.slice();
+      for (let r = 0; r < out.length; r++) { let s = out[r]; const w = L.W[r]; for (let c = 0; c < h.length; c++) s += w[c] * h[c]; out[r] = s; }
+      h = i < layers.length - 1 ? out.map(v => (v > 0 ? v : 0)) : out;
+    });
+    return h;
+  }
+  function softmax(v) { const m = Math.max(...v); const e = v.map(x => Math.exp(x - m)); const s = e.reduce((a, b) => a + b, 0); return e.map(x => x / s); }
+
+  // Q-table index exactly as tabular_agents.discretize
+  const CAP = 20;
+  function qIndex(obs, maxQueue) {
+    const m = maxQueue || 20;
+    const q = obs.slice(0, 4).map(v => Math.round(v * m));
+    const ns = Math.min(q[0] + q[1], CAP), ew = Math.min(q[2] + q[3], CAP);
+    return { idx: (ns * (CAP + 1) + ew) * 2 + (obs[4] | 0), ns, ew };
+  }
+
+  // ---------- controllers ----------
+  // each returns {action, info} where info explains the decision
+  function makeControllers(P) {
+    return {
+      dqn: {
+        name: "DQN", kind: "Deep Q-Network · lecture 17",
+        act(obs) { const q = forward(P.dqn, obs); return { action: q[1] > q[0] ? 1 : 0, values: q, label: "Q-value" }; }
+      },
+      qlearning: {
+        name: "Q-Learning", kind: "Q-table · lectures 16–17",
+        act(obs, t, tie) {
+          const k = qIndex(obs); const row = P.qtable[k.idx];
+          const unseen = row[0] === 0 && row[1] === 0;
+          let a = row[1] > row[0] ? 1 : 0;
+          if (row[0] === row[1]) a = tie() < 0.5 ? 0 : 1;   // random tie-break, as agent.greedy
+          return { action: a, values: row, label: "Q-value", note: `Table row: ${k.ns} cars N–S, ${k.ew} cars E–W, ${obs[4] ? "E–W" : "N–S"} green${unseen ? " (never visited in training)" : ""}` };
+        }
+      },
+      reinforce: {
+        name: "REINFORCE", kind: "Policy gradient · lecture 18",
+        act(obs) { const p = softmax(forward(P.reinforce, obs)); return { action: p[1] > p[0] ? 1 : 0, values: p, label: "Probability" }; }
+      },
+      lqr: {
+        name: "Longest-queue rule", kind: "Hand-written baseline",
+        act(obs) { const ns = obs[0] + obs[1], ew = obs[2] + obs[3]; return { action: ew > ns ? 1 : 0, values: [ns * 20, ew * 20], label: "Cars waiting" }; }
+      },
+      fixed: {
+        name: "Fixed timer", kind: "Baseline · swap every 2 steps",
+        act(obs, t) { return { action: Math.floor(t / 2) % 2, values: null, note: `Timer step ${t % 4 + 1} of 4` }; }
+      },
+      random: {
+        name: "Random", kind: "Baseline",
+        act(obs, t, tie) { return { action: tie() < 0.5 ? 0 : 1, values: null, note: "Coin flip" }; }
+      }
+    };
+  }
+
+  // Run one full episode for a controller on given traffic (seed); returns stats + per-step trace
+  function runEpisode(ctrl, cfg, seed) {
+    const env = new Env(cfg, seed); const tie = rng(seed ^ 0x9E3779B9);
+    let obs = env.reset(); const trace = [];
+    for (let t = 0; t < env.cfg.episodeLength; t++) {
+      const d = ctrl.act(obs, t, tie); const r = env.step(d.action); obs = r.obs; trace.push(r.total);
+    }
+    const s = env.stats;
+    return { reward: s.reward, avgQueue: s.queueSum / env.cfg.episodeLength, avgWait: s.queueSum / Math.max(s.arrivals, 1), passed: s.passed, switches: s.switches, trace };
+  }
+
+  const api = { TRAINED, rng, Env, forward, softmax, qIndex, makeControllers, runEpisode };
+  if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Core = api;
+})(this);
+
+</script>
+<script>window.__POL__={"source":"Trained models, seed 42 (results/models)","dqn":[{"W":[[1.627975,0.616706,0.068667,2.701312,-0.07425],[0.476042,0.055217,1.524812,1.950359,-0.274425],[0.931625,0.793391,1.075171,0.727618,0.127443],[0.596493,1.094946,0.493256,0.152764,-0.064059],[-0.206048,-0.052446,-0.18164,0.296668,-0.353017],[-0.20617,-0.126282,-0.268897,0.042209,-0.441704],[0.403883,-0.379894,0.345261,0.074425,-0.145212],[0.276356,0.069699,0.361332,0.048889,-0.141039],[0.096013,-0.144748,0.165801,0.378899,0.23444],[-0.226843,0.226809,0.080018,0.195777,-0.272579],[0.145081,0.080343,-3.370234,-0.18362,0.141977],[0.937748,1.029999,0.854074,1.249543,-0.065854],[0.028158,-0.305241,0.137899,-0.154012,0.137034],[-0.093173,0.370915,-0.265064,-0.266717,-0.266733],[1.331591,0.058352,1.505242,0.022993,-0.37066],[-1.474783,-0.904602,-0.489007,0.451346,0.538665],[-2.068224,-1.326318,0.619274,0.895139,0.274927],[0.485687,0.91878,0.275132,0.318821,-0.000888],[0.094544,-0.114021,0.26657,0.30402,-0.324307],[-0.440213,1.750643,0.711487,0.70781,-0.064901],[-0.256106,0.090089,-0.059029,-0.324626,-0.01115],[-0.305483,-0.379415,-0.246264,-0.391407,-0.284758],[1.492082,1.340325,1.317066,0.565818,0.150516],[-0.148858,0.069931,-0.393513,-0.192692,-0.267733],[0.001239,-0.16641,-0.03099,-0.303045,-0.306965],[-0.260905,-0.15308,-0.352977,0.374975,-0.088756],[1.015063,0.877157,0.162599,0.74902,-0.171452],[-0.171429,-0.371219,-0.444602,0.127953,-0.097691],[0.174111,-0.367012,0.332024,-0.328279,-0.077222],[0.826831,1.092642,1.202668,1.276801,-0.136581],[-0.031377,0.354187,0.330379,0.7814,-0.113946],[0.679078,0.857102,-1.287612,-0.762755,-0.677522],[0.961314,0.828856,0.756571,0.219739,0.073438],[1.316447,0.462748,0.10386,0.036395,-0.492791],[-0.226352,-0.021357,0.249707,-0.114278,-0.255169],[0.933606,0.772819,-2.148072,-1.613835,-0.744126],[0.701096,0.965645,0.625115,0.286623,0.02491],[-0.120716,2.720697,0.391139,0.103909,-0.011804],[-0.079002,-0.13327,0.285862,0.384335,-0.044273],[1.184272,-0.132841,-0.546018,-0.537348,-0.096071],[-0.406185,-0.165039,0.376612,0.174214,-0.022243],[-0.269628,-0.273608,-0.400599,-0.145775,0.151026],[0.285153,0.206477,-0.395312,-0.268937,-0.070578],[1.060369,0.973051,-0.045308,1.819015,-0.136277],[0.855966,1.548531,-0.066922,0.3081,-0.226179],[1.175632,0.776658,1.378075,-0.442316,-0.279055],[-0.369732,1.173977,0.921234,1.505502,0.048772],[0.113186,-0.004379,-0.340109,-0.38316,-0.418301],[0.183072,-0.219568,-0.090003,-0.257374,-0.081493],[-0.235837,0.672193,1.113009,-2.940332,0.319124],[-0.061881,-0.707943,-3.665343,-4.976727,-0.035556],[0.570866,0.002971,-4.171689,2.262455,0.017068],[2.480543,-0.235017,0.448008,0.62937,0.022496],[1.582322,0.412098,-0.029289,0.701489,-0.099386],[1.673518,0.364104,1.893271,1.819367,0.39616],[-0.105489,-0.367449,0.100547,0.247053,-0.445116],[0.238361,-0.007956,2.509581,-3.182104,-0.005894],[-0.080642,-0.188539,-4.685911,-2.493507,-0.297549],[-0.179941,-0.179218,-5.671824,-3.8978,0.096368],[-0.245541,-0.287503,-0.034893,-0.148927,-0.144683],[0.92885,1.060052,-0.794186,-1.366084,-0.737872],[0.374992,-0.178969,0.118502,-0.155168,0.036341],[1.056109,1.037222,0.40778,0.871692,0.319442],[0.67797,0.985295,0.988039,0.414945,-0.015819]],"b":[-0.404515,0.132415,0.265456,-0.074847,-0.282992,-0.358614,-0.30561,-0.441345,-0.369163,-0.141949,0.365676,0.194533,-0.340153,-0.358765,0.222217,-0.267933,0.634462,-0.174904,-0.206976,0.024943,-0.060568,-0.105803,-0.026302,-0.398663,-0.361508,-0.239466,0.330199,-0.216011,-0.300316,0.286255,-0.165115,0.233916,0.219358,-0.056118,-0.443413,0.147722,-0.007627,-0.184194,-0.263534,-0.046223,-0.16727,-0.254619,-0.403188,-0.105449,0.213895,0.142678,-0.206977,-0.339161,-0.417647,-0.207151,0.281516,-0.036518,-0.167233,-0.791084,-0.21549,-0.215746,-0.04939,0.197428,0.107167,-0.41059,0.207004,-0.315416,0.10828,0.270344]},{"W":[[0.001755,0.113726,-0.120487,-0.061748,0.072907,-0.027233,-0.025588,-0.052099,0.086163,0.061313,0.025999,-0.080474,-0.101469,0.01352,0.026704,-0.071008,-0.048867,0.070423,0.009957,0.00564,-0.030763,-0.113199,-0.117532,-0.059752,-0.06354,0.038944,-0.050011,-0.048903,0.119179,0.033294,0.075174,-0.071262,-0.064981,0.03476,-0.083284,-0.091758,-0.020017,-0.057968,-0.093707,0.060152,0.10052,0.020278,-0.021764,-0.126237,-0.055885,0.021419,0.044862,-0.015802,-0.049419,0.055781,-0.113165,0.064949,-0.048494,0.001913,-0.038368,0.015155,-0.04809,0.077045,-0.017181,0.097575,0.109823,-0.060899,-0.105182,0.086329],[0.097952,-0.095443,-0.009663,-0.123266,-0.102325,0.024143,0.033254,0.026498,-0.034021,0.115322,0.017872,-0.073761,-0.007077,0.030018,0.043774,-0.088385,0.046849,-0.06386,-0.103868,-0.068276,0.120551,0.106857,0.111936,0.073376,0.094431,-0.016731,-0.068778,0.062457,-0.064773,-0.084358,-0.039917,0.026232,0.06435,-0.048551,-0.073571,0.016862,-0.073679,-0.081383,0.065156,-0.020998,0.114223,0.121598,0.037388,0.04302,0.028785,0.001958,-0.009092,0.001718,0.046678,0.116221,-0.032395,-0.052839,-0.030271,-0.060391,0.021255,0.093306,0.097747,0.057391,-0.091991,-0.067088,-0.027464,-0.023041,0.010281,-0.114746],[0.019992,-0.076094,-0.12414,-0.150784,0.108915,-0.118367,0.094296,-0.004202,-0.014537,0.078185,-0.057774,0.034903,0.090377,-0.108526,0.050987,-0.017417,-0.019912,-0.029108,0.034191,-0.042963,-0.015993,0.118765,0.059777,-0.004696,-0.117566,0.005478,-0.123764,0.101649,-0.075886,-0.051612,-0.074906,0.022963,0.073261,0.009252,0.072396,0.082008,0.054853,-0.064563,-0.027957,0.015119,-0.034108,0.058533,-0.027308,-0.102421,0.037415,0.023398,0.006395,0.124186,0.085342,0.069913,-0.008623,-0.153992,-0.135539,-0.092849,-0.157528,-0.062656,-0.144179,-0.130284,-0.102269,-0.123229,-0.078565,0.047664,0.057557,-0.082298],[-0.03636,0.066744,-0.061671,-0.059104,0.077016,-0.108913,0.015284,0.110423,0.021436,0.033993,-0.072799,-0.001725,0.006873,0.030679,0.048568,0.108616,-0.095412,0.003747,-0.062455,-0.098883,-0.01001,-0.11003,0.087237,0.014477,-0.06737,0.065322,-0.118303,-0.04835,-0.024352,-0.106219,-0.079486,-0.020402,0.094846,0.120707,0.079533,-0.07464,-0.081778,0.109087,0.044215,0.003321,0.016917,-0.100462,-0.041736,0.120327,-0.030829,-0.006271,-0.103791,-0.069926,-0.002552,-0.077645,-0.015501,0.05087,-0.122272,0.037127,-0.082651,-0.061006,0.047989,0.09939,-0.034164,-0.051321,-0.113029,-0.064457,-0.109455,-0.028609],[1.125714,0.730967,0.355862,0.126704,-0.122368,-0.059704,0.040769,-0.025682,-0.03389,-0.025169,0.522599,0.36562,0.10366,0.008065,0.494433,-0.166482,0.497006,0.031598,-0.020217,0.615369,-0.071784,0.028373,0.672034,0.065538,0.046183,0.005299,0.280825,0.000141,0.069169,0.360715,-0.657866,0.258262,0.327399,-0.062206,-0.090897,-0.28584,0.047702,1.28672,-0.113614,0.585677,0.088416,0.017431,-0.072807,0.5045,0.215102,0.511556,0.585006,-0.039484,-0.120697,0.216102,0.335098,1.310409,1.053972,1.628143,0.626938,0.072192,1.223331,0.595767,0.269064,0.114924,0.228751,-0.058447,0.160097,0.111475],[0.022807,-0.101319,0.004487,-0.007653,-0.1086,0.034063,-0.010166,0.057102,0.071724,-0.124268,0.065518,0.064319,0.049735,-0.114245,-0.090893,-0.072441,-0.082496,0.023011,0.045446,0.094595,-0.046815,0.042067,0.026525,-0.104074,-0.121252,-0.064861,0.038517,-0.117682,-0.108804,0.029615,0.017951,0.070891,-0.142393,-0.134809,0.064123,0.085496,0.027163,-0.021353,0.041197,0.070692,-0.080651,-0.056751,0.087433,-0.110252,-0.106492,0.053913,-0.00658,0.040384,-0.05298,-0.058054,0.067603,-0.12218,-0.052305,0.038864,-0.137464,0.121397,-0.109036,-0.077845,-0.083412,-0.081457,-0.164032,0.070481,-0.015628,-0.164399],[-0.150519,0.052373,0.009778,0.011457,-0.074787,-0.0548,-0.018869,-0.02286,-0.085656,0.010298,-0.027035,-0.060208,0.017329,-0.049544,-0.011409,0.024985,-0.099732,-0.162351,0.065429,0.001739,-0.063573,0.120463,-0.084583,0.084468,0.063416,-0.104801,0.04077,-0.114934,-0.069252,-0.066933,-0.119937,0.07827,-0.062684,0.004517,-0.111614,0.00568,-0.076419,-0.125887,0.018278,0.021626,0.108175,-0.076349,-0.061513,-0.019329,-0.014372,0.003598,0.032667,-0.028344,0.069446,0.058331,-0.073615,0.050849,0.027786,0.073242,-0.10399,-0.061726,-0.08494,-0.034865,0.038459,-0.071358,0.017715,-0.044798,0.038962,-0.044877],[0.715651,1.029426,0.117369,0.072792,-0.083819,-0.010415,0.026969,-0.068549,0.015794,-0.090811,0.168344,0.215485,-0.03781,-0.045537,0.452974,-0.203498,1.219935,0.193682,0.044849,0.330875,-0.095892,0.045275,0.636808,0.06361,0.083561,0.048215,0.313655,0.118725,0.026467,0.307356,-0.474268,-0.086345,0.079915,-0.06413,0.096851,-0.380447,0.036972,1.734532,-0.012976,0.944511,0.031832,0.010702,-0.025956,0.389675,0.1582,0.261493,0.872592,-0.022125,0.054614,0.137023,-0.117914,0.793345,1.567878,1.865718,0.678403,-0.031962,0.669726,0.036366,-0.147304,-0.032603,-0.075279,0.005879,0.214797,0.223303],[-0.044387,-0.051403,-0.030954,-0.048313,0.112403,0.066206,0.112872,0.000399,0.025209,0.043346,-0.118319,0.011162,-0.008361,-0.070082,-0.096993,0.110659,0.101633,0.057934,0.119281,-0.050726,-0.02159,0.047327,-0.020653,-0.024529,-0.10332,0.033583,-0.075541,0.004546,0.121872,-0.038477,-0.039399,0.075414,-0.045957,-0.010735,0.116717,-0.051247,-0.089426,-0.069955,-0.034656,-0.059312,-0.064866,0.050493,0.021242,-0.040008,-0.097114,-0.039357,-0.052755,-0.040677,-0.112765,0.026929,-0.09184,-0.09735,-0.102129,0.052173,-0.075253,-0.051594,0.09798,0.066371,0.071674,-0.118688,-0.089637,-0.047189,0.103262,0.012788],[-0.093487,0.000783,-0.097084,-0.027387,-0.034372,0.108208,0.038717,-0.021796,0.021116,-0.036083,0.049113,0.049445,0.033568,-0.048722,0.106644,-0.018046,-0.048665,0.078289,0.101882,0.124395,0.037032,-0.042612,0.063487,0.107244,-0.122604,-0.015486,-0.085246,0.023295,0.051698,-0.025823,-0.010457,0.056264,-0.021009,-0.104972,0.100017,-0.062914,-0.013732,0.011791,-0.007512,-0.117586,0.05735,-0.056779,-0.064832,0.029864,-0.065233,-0.05777,-0.042119,-0.04696,-0.052205,-0.033711,0.032484,-0.101152,-0.07566,0.001824,0.017384,0.069037,-0.087805,0.0399,0.071049,0.069408,-0.116428,-0.047701,-0.107446,-0.079101],[1.238507,0.722448,0.286776,-0.03934,0.018995,-0.075607,0.062486,-0.054672,-0.051611,-0.077191,0.420677,0.559078,0.060672,-0.066693,0.467098,-0.372515,0.223937,0.185312,0.002015,0.55553,-0.029814,-0.05849,0.819244,0.046214,0.028037,-0.060243,0.340561,-0.018401,-0.076552,0.39562,-0.533851,0.26056,0.182037,-0.167919,-0.032768,-0.416388,-0.034363,1.255438,0.106931,0.611492,-0.090243,0.067608,-0.077371,0.558681,0.384437,0.518009,0.726043,0.078197,0.002433,0.33156,0.337762,1.317328,0.84366,1.442097,0.453208,-0.032684,1.125343,0.537985,0.360953,-0.112431,0.226127,0.081122,0.338859,0.273313],[1.335125,0.315012,0.262869,0.108838,-0.107314,0.044823,0.105685,0.007572,-0.095575,0.133759,0.567873,0.554407,-0.084536,0.072743,0.346832,-0.33041,-0.370133,0.145702,0.02503,0.684436,0.000627,0.051342,0.813089,-0.117822,-0.048025,0.097942,0.165504,0.03929,-0.046216,0.527197,-0.547871,0.496909,0.147078,-0.108494,0.004706,-0.354694,0.183161,0.43075,0.055859,-0.072721,0.062604,0.042622,-0.120268,0.667422,0.358697,0.393751,0.63494,-0.050866,-0.008843,0.540917,0.691455,1.507496,0.327485,1.13202,0.514256,-0.104838,1.36247,0.931983,0.850119,-0.114455,0.571363,0.02408,0.169381,0.278465],[0.042692,0.030658,-0.114844,-0.023804,0.120443,0.085736,-0.097359,0.114103,0.009689,0.060121,0.050712,0.071233,-0.097442,0.109458,-0.101605,0.008152,-0.12356,-0.070851,-0.00568,-0.018074,-0.019747,0.009859,0.102362,0.072626,0.069934,0.050031,0.055002,-0.005769,0.009939,-0.010277,-0.136075,-0.12299,-0.027517,-0.068539,-0.002294,-0.051274,-0.022427,0.066488,-0.041455,0.07942,0.098695,-0.095937,-0.096528,-0.111173,-0.113974,-0.091853,-0.022982,-0.030399,-0.063156,-0.091426,-0.100274,0.093907,-0.062273,-0.097251,0.019814,-0.00722,0.032945,0.055861,0.057981,-0.091545,0.058886,0.104905,-0.102828,0.072511],[1.117113,0.899807,0.301704,0.000719,-0.109023,0.031598,0.037266,-0.081695,0.040355,-0.075503,0.507832,0.528974,0.034032,-0.078429,0.527152,-0.23486,0.731859,0.143778,0.095169,0.434664,-0.007057,0.034088,0.786823,0.100797,-0.065655,-0.004552,0.252047,-0.033199,0.085215,0.459513,-0.752767,0.162341,0.136423,-0.112509,-0.014527,-0.45578,0.045363,1.440589,-0.03686,0.801044,-0.027275,0.080302,0.030965,0.343995,0.270572,0.46584,0.628678,-0.080797,0.122356,0.325343,0.133138,1.148647,1.133594,1.444617,0.588778,0.040387,1.031628,0.418965,0.114616,0.086627,0.227062,0.068933,0.216613,0.256904],[0.611487,1.133829,0.172582,-0.092105,-0.092328,0.084077,0.084831,-0.113524,0.019527,0.082041,0.228268,0.356115,0.114917,-0.040924,0.502626,-0.01727,1.352261,-0.053246,0.025301,0.34915,-0.040991,0.013767,0.632364,0.031638,-0.067169,0.070505,0.250729,-0.086732,0.001211,0.36814,-0.470022,-0.085349,0.136864,-0.241693,0.112267,-0.442569,-0.03853,2.123597,-0.095189,0.88259,-0.084809,0.012853,0.011976,0.477347,-0.18509,0.072654,0.884156,0.107199,-0.110922,0.004291,-0.508776,0.422256,1.833963,1.986166,0.499952,0.077321,0.551828,-0.272524,-0.314582,-0.049647,-0.227799,-0.063177,0.097564,0.188273],[0.00996,-0.07033,-0.062276,0.036514,-0.109603,-0.019467,-0.002769,-0.050645,0.04549,0.008057,0.081753,-0.011101,-0.078892,0.088319,0.017456,-0.0358,-0.088393,0.023293,-0.119219,0.032922,0.061806,-0.10965,-0.081834,-0.089866,0.105063,0.106265,0.00182,0.117351,-0.041788,-0.121353,0.037656,0.044284,0.116542,-3.6e-05,0.0958,0.07662,0.084466,-0.130046,0.102932,-0.112562,0.112064,-0.00518,-0.110777,0.034762,-0.025443,-0.112274,-0.051323,0.012888,0.097356,-0.044434,0.068241,0.009648,0.004213,0.023918,-0.076031,-0.1039,-0.039276,-0.122487,-0.064299,0.005751,-0.082326,-0.051849,-0.028466,-0.020406],[-0.047326,-0.019124,-0.055027,-0.002338,0.005646,-0.062421,-0.043035,-0.001441,-0.077998,0.009786,-0.078534,0.010715,0.029583,0.093548,-0.029116,-0.124129,0.018638,-0.124524,-0.017182,-0.085635,-0.047431,-0.046248,0.104757,0.071557,0.034642,0.11737,-0.155015,0.020171,0.080022,0.046112,-0.12628,-0.010224,-0.108191,-0.03579,-0.026084,-0.151273,-0.156513,-0.073264,0.056721,0.016102,-0.10872,-0.046943,0.002042,-0.131218,0.027267,0.089449,-0.018901,-0.092877,0.029148,0.037901,0.060863,-0.151725,-0.104588,0.074026,0.003131,-0.040728,-0.033728,-0.085853,0.087196,-0.021567,0.049775,0.111581,-0.02145,-0.011778],[-0.008513,0.085852,-0.131815,0.030214,-0.020366,0.057077,-0.000557,-0.046283,-0.013494,0.067499,-0.10637,-0.085018,-0.028,-0.045341,0.043099,0.067369,-0.032878,0.098653,-0.052227,-0.070145,-0.055962,-0.086122,-0.087617,-0.111377,-0.110785,0.032625,0.057105,0.117356,0.106475,-0.013205,0.00505,-0.082167,0.029187,-0.133824,0.058959,0.022927,0.019173,0.027224,-0.057388,0.087895,0.059657,0.082112,0.01651,0.062427,0.07812,0.050649,0.075786,-0.022672,0.082192,0.0095,0.055953,0.102198,0.011889,-0.052401,-0.030371,0.035191,0.015071,-0.053239,0.078763,0.075101,-0.08365,-0.010185,-0.031318,-0.097661],[0.018232,-0.069946,-0.102192,-0.077734,-0.044569,0.11958,0.047946,0.123014,0.034274,0.028304,0.01372,-0.016147,-0.098096,-0.073919,-0.067892,0.001879,0.015384,0.010794,0.099164,-0.004289,-0.042662,-0.094003,-0.091551,-0.074667,0.0377,0.067534,0.071683,-0.039539,-0.00986,-0.074771,-0.006462,0.002541,-0.040386,-0.029376,0.015836,0.009391,-0.075484,-0.074537,0.029491,-0.020806,-0.056628,0.052495,0.001134,-0.024188,-0.098137,-0.053942,-0.116457,0.028436,0.001876,0.06985,0.002066,-0.027394,0.034052,0.095117,-0.05907,0.074626,0.024565,-0.118086,0.037518,-0.074967,-0.076646,-0.059584,-0.122605,0.060781],[0.742042,1.127461,0.106686,0.005949,0.007455,0.088864,-0.045237,0.035978,-0.0009,0.104796,0.281631,0.399746,-0.075511,-0.086864,0.566388,-0.30333,1.076398,0.071831,0.122235,0.374368,-0.074068,-0.031687,0.77823,0.049536,0.103412,-0.02559,0.268835,-0.11763,0.048367,0.476222,-0.516667,-0.056234,0.121251,-0.12843,-0.088827,-0.487449,-0.080258,1.812692,0.077623,0.840933,0.007621,0.043553,-0.078551,0.460903,0.099169,0.222616,0.884363,-0.096707,0.018319,-0.010193,-0.093423,0.710813,1.492182,1.671065,0.65683,-0.101433,0.915498,-0.034135,-0.025102,-0.052633,-0.015983,-0.022813,0.222414,0.235709],[-0.133884,-0.008478,-0.109742,0.069654,0.020537,-0.032148,-0.063771,0.043266,-0.074862,0.059283,0.068209,0.053156,0.032655,-0.109421,0.066021,-0.038778,-0.005191,-0.037513,0.091392,0.072529,0.019302,0.059644,-0.140456,0.000295,-0.110585,0.042544,-0.112805,-0.044551,0.087379,0.096139,-0.098949,-0.094838,-0.00835,0.025276,-0.020359,-0.070801,-0.105842,0.028517,0.12247,-0.084368,0.058958,0.061049,0.100475,-0.038329,-0.020201,0.067835,0.057244,0.123463,-0.035821,0.049461,0.05552,-0.11068,0.000801,-0.052683,0.058449,-0.056141,-0.016141,0.043024,-0.146279,-0.105545,-0.089038,0.080177,0.059893,-0.108845],[-0.003352,-0.074633,-0.086068,0.077861,0.060376,-0.034185,0.0184,0.02422,0.02928,-0.042785,-0.100324,0.053476,0.016797,0.052319,-0.087781,0.044739,0.079504,0.046556,0.033987,0.093654,-0.000273,0.026612,0.085953,0.121487,-0.052778,0.1126,0.017853,-0.013992,0.109143,-0.094193,0.053302,0.081945,-0.116469,-0.113027,-0.123864,-0.022495,-0.142295,-0.079678,0.037949,0.060657,0.069629,0.069385,0.051858,-0.109275,-0.132809,-0.035635,0.096441,0.007038,-0.010751,-0.111454,-0.107834,-0.122896,0.068395,-0.060077,-0.133019,0.013409,-0.028103,-0.057753,-0.003788,0.067222,-0.154938,-0.095761,-0.033197,-0.144765],[-0.174649,0.078606,-0.080857,-0.13421,-0.042877,-0.09759,0.097546,-0.027105,-0.07028,-0.094802,0.007603,-0.100318,-0.013132,-0.032579,-0.104869,-0.083938,-0.000629,-0.14196,0.005989,-0.126806,-0.058612,0.109721,-0.124339,0.120415,-0.021901,-0.068131,-0.144413,0.110789,-0.096123,-0.019828,-0.038451,0.010802,0.000834,-0.076528,0.077345,-0.122976,-0.114584,0.06297,0.037097,-0.054389,-0.029191,-0.076327,0.076011,-0.032275,-0.050775,-0.018191,0.007159,-0.063773,-0.04305,0.014958,0.008096,-0.126177,-0.18464,-0.001136,-0.030012,0.029857,0.056719,-0.129952,-5.9e-05,-0.07771,0.043799,0.092964,-0.028419,0.028165],[0.039796,-0.18417,-0.144173,0.065414,0.043789,-0.091533,0.060535,0.114052,-0.12326,0.090678,-0.098255,0.010706,0.112474,0.113199,0.070386,-0.014992,-0.098294,0.016174,-0.109876,0.038539,-0.088931,0.038483,0.086145,0.002808,-0.085466,-0.075775,0.067454,0.060877,0.065905,-0.057016,-0.020693,-0.016038,0.071147,-0.066016,0.078733,0.154474,-0.128503,0.114962,-0.023807,-0.089762,0.053965,-0.015187,0.109439,0.013589,0.051688,-0.059085,-0.111782,0.008527,0.098762,0.028123,-0.263337,-0.148472,0.020773,0.064867,-0.081759,-0.036672,0.147506,-0.306773,-0.246024,0.022768,0.091601,-0.022861,0.10497,-0.107139],[-0.075885,-0.093435,-0.054962,-0.06331,0.077343,-0.007019,0.039919,-0.051945,0.101399,0.105377,-0.143654,-0.063646,-0.106062,0.053103,-0.10921,-0.090777,0.093164,-0.119365,0.092226,0.01056,0.099954,-0.063436,0.050732,0.015082,0.009614,0.085317,-0.150425,-0.100681,0.12072,-0.106611,-0.090101,-0.006112,-0.071693,-0.017101,-0.083748,0.045102,-0.139156,0.010124,0.072942,0.024017,0.016609,0.018283,-0.036619,-0.023812,-0.052712,-0.084441,-0.066182,0.12357,-0.02092,0.012274,0.054796,-0.009765,-0.067247,-0.084692,-0.077667,0.044617,-0.10527,-0.015262,0.015902,0.101982,0.037616,0.024721,0.053869,0.026091],[0.042289,-0.038756,-0.100237,-0.027,-0.02267,0.00918,-0.013748,0.050536,0.083069,-0.050678,-0.118608,-0.064132,-0.05981,0.070855,-0.08063,-0.011757,-0.026492,-0.075867,0.056661,-0.052069,-0.006467,-0.087886,-0.012607,0.017761,-0.005087,-0.046706,0.037135,-0.032387,-0.0693,-0.092179,-0.026479,-0.118085,0.103752,-0.059716,-0.051802,0.011555,0.032404,-0.011787,0.085753,-0.072869,0.044798,-0.000282,-0.101684,-0.048412,0.031811,0.02388,0.090892,0.083624,-0.068178,-0.053379,-0.026505,-0.089553,-0.033749,-0.102289,0.047543,0.088445,0.009897,-0.089485,-0.094664,-0.048662,0.036357,0.003049,0.022728,0.11781],[1.646328,0.204879,0.314966,0.267945,0.04573,-0.112513,-0.073839,0.004196,0.027169,0.092123,0.567633,0.553773,-0.006511,-0.01429,0.643983,-0.390972,-0.848826,0.186948,0.091281,0.744291,0.068976,0.014895,0.935913,0.061968,-0.123002,0.101058,0.383062,0.012069,0.057806,0.614825,-0.388208,0.942361,0.283456,0.421528,-0.018717,-0.363247,0.262956,0.157182,-0.067952,-1.146992,0.077576,-0.058708,0.040244,0.736446,0.678646,0.874177,0.355864,-0.060658,0.061328,0.593309,1.304616,1.73284,-0.031272,0.958151,0.336873,-0.051311,1.580568,1.602132,1.527612,0.106901,1.057077,-0.017932,0.514804,0.310297],[0.723199,1.19946,0.275982,0.001079,0.08704,0.081005,0.03535,0.043461,0.020088,0.044169,0.214698,0.416693,0.044499,-0.006242,0.534029,-0.23391,1.455784,0.100998,0.080267,0.29775,-0.072179,0.089167,0.596481,0.032889,0.070818,-0.116816,0.164255,-0.044403,0.088719,0.301212,-0.473712,-0.111638,0.164195,-0.106684,0.018931,-0.548296,0.080254,2.059405,0.002481,0.707794,-0.028095,-0.060671,0.122426,0.555611,0.019135,0.298456,0.723226,-0.053684,-0.048919,-0.086802,-0.287796,0.509471,1.772512,1.860229,0.489806,-0.036265,0.62045,-0.150705,-0.355814,-0.036666,-0.308796,-0.067166,0.149497,0.093944],[-0.674048,0.114041,0.044333,0.304201,-0.040167,-0.004153,-0.047614,-0.118571,0.020155,0.036121,0.068596,-0.882421,-0.112132,-0.120497,1.702901,1.129368,0.53813,0.38997,0.057049,0.701375,0.018406,0.002165,-0.760896,0.12426,0.076931,-0.069213,-0.505085,-0.030263,-0.062703,-0.800927,0.02064,-0.577701,0.060317,0.201894,0.004296,0.171424,0.211154,-0.239218,-0.097738,0.567181,-0.07968,-0.10951,-0.025662,-0.066923,-1.173478,0.226264,0.755427,-0.007007,-0.050673,1.205294,-0.765658,-0.984516,1.054232,0.592207,0.566312,-0.076884,-0.993808,-0.488755,-0.18934,-0.090135,0.290548,0.0944,0.06161,-0.122513],[0.006844,-0.045812,0.01561,-0.107683,0.051168,-0.107969,-0.065971,-0.065713,0.060486,-0.003273,-0.160315,-0.097549,-0.057847,-0.115979,-0.019736,0.046716,-0.034057,-0.07206,-0.000758,-0.125004,-0.076113,-0.002851,0.094716,-0.038439,0.061957,-0.049194,-0.064238,-0.118993,0.103561,0.095492,-0.013113,0.045168,0.079096,0.028683,0.064377,-0.163534,-0.13738,-0.12688,0.039098,-0.142137,-0.095418,-0.060588,-0.115211,-0.027682,-0.023501,-0.109512,0.068639,-0.047456,-0.035191,0.083405,0.065855,-0.046083,-0.101292,-0.062709,0.01258,0.073274,0.025901,-0.086903,-0.149925,-0.109393,-0.084418,0.001568,-0.069494,-0.123432],[1.3503,0.423992,0.159285,-0.032239,-0.033872,0.110407,0.048865,-0.014821,0.005459,0.081058,0.52937,0.391724,-0.077014,-0.084919,0.463195,-0.53839,-0.173688,0.062493,0.122671,0.73532,0.092912,0.00701,0.822597,0.031884,-0.086366,-0.053313,0.214382,-0.029369,-0.118413,0.51761,-0.514168,0.349608,0.276611,-0.039051,-0.004559,-0.184962,0.21569,0.75989,-0.079085,0.080481,0.061066,0.039007,0.002429,0.50786,0.333111,0.465773,0.50042,0.020483,0.035105,0.502328,0.699517,1.556785,0.557318,1.285892,0.537863,0.03841,1.352594,0.836286,0.841547,-0.027322,0.539001,0.112828,0.317398,0.331933],[-0.025713,0.123345,0.077739,-0.026164,-0.100314,-0.040337,-0.033428,0.002065,-0.113331,0.023166,-0.058832,-0.036426,-0.064562,-0.026392,-0.110478,-0.108316,-0.011643,0.081909,0.113593,-0.093694,0.05249,-0.070462,-0.139621,-0.005504,-0.071706,-0.107656,-0.118525,-0.083669,0.102717,0.064632,-0.017732,-0.094925,-0.133611,-0.039839,-0.051437,0.043599,0.002298,-0.07993,0.086054,-0.077654,-0.101836,0.027281,-0.068925,0.052663,0.104603,-0.091889,-0.067882,0.04705,-0.112893,0.070864,-0.059032,0.07543,-0.087995,-0.084609,-0.010477,0.044426,0.05693,0.104542,-0.007189,-0.016071,-0.050572,-0.029036,-0.032513,-0.144872],[1.030951,0.903994,0.163185,0.135887,0.013718,0.030448,0.11361,-0.069524,-0.039999,0.053412,0.456106,0.309953,0.044427,-0.073716,0.47827,-0.198679,0.453664,0.087348,-0.009339,0.616974,0.091909,0.021021,0.715145,-0.06788,0.099569,0.089928,0.289909,-0.097465,0.097349,0.441628,-0.559963,0.319313,0.207967,-0.17451,0.117581,-0.446791,0.147814,1.140541,-0.039314,0.451017,-0.056072,0.053077,-0.089566,0.365328,0.347657,0.467116,0.671967,-0.08812,-0.033117,0.231476,0.381357,1.170141,0.936614,1.409194,0.53165,0.067681,1.209564,0.523953,0.309194,0.120061,0.194132,-0.04825,0.171042,0.188131],[1.044945,1.247871,0.474529,0.158422,0.103387,-0.050773,-0.057569,-0.046162,-0.137568,-0.050757,-0.046471,0.595772,0.001178,-0.032443,0.602517,-0.146602,1.10438,0.226972,0.087051,0.453862,0.005729,0.072246,0.922162,-0.01577,0.090578,-0.098108,0.256768,0.102792,-0.011835,0.825109,-0.516623,-0.096851,0.424509,-0.111595,0.011601,-0.540637,0.174146,2.013127,0.091085,0.73461,0.026315,0.075808,0.041405,0.628275,0.332277,0.591388,0.815207,0.094513,0.035463,-0.067466,-0.434178,0.636521,1.602175,1.972551,0.918855,-0.035987,0.90789,-0.191659,-0.274666,-0.087112,-0.087846,0.050529,0.403642,0.319615],[0.709673,1.242442,0.289472,0.017096,-0.057484,0.026503,0.000334,0.1142,-0.001727,0.040863,0.159819,0.390564,-0.001544,0.107143,0.501286,-0.241255,1.329858,-0.047266,-0.095976,0.354574,0.049216,-0.010939,0.791262,-0.067151,-0.052386,-0.020018,0.187332,-0.010588,0.112549,0.346891,-0.613597,-0.140725,0.219207,-0.181694,0.067342,-0.420215,0.124725,2.091033,0.089446,0.819731,-0.103487,-0.059296,0.042584,0.554392,-0.078474,0.338632,0.829198,0.000497,0.004873,-0.021084,-0.200826,0.547569,1.710635,1.742532,0.544771,0.014055,0.698389,-0.105466,-0.299955,-0.123499,-0.155438,-0.082513,0.006655,0.193105],[-0.079088,0.113455,-0.067943,0.040284,0.07337,-0.097155,0.063973,-0.016737,0.06477,0.120967,-0.053271,-0.054138,0.099319,0.0139,-0.012467,0.094834,-0.060393,-0.006172,0.085859,0.048851,-0.080852,0.03249,-0.095305,-0.067884,0.080376,-0.033314,-0.06367,0.00886,0.030546,-0.077702,-0.084295,-0.121059,0.032298,-0.080654,0.009526,-0.027957,-0.081732,-0.039887,-0.096086,-0.066167,-0.003896,-0.106864,-0.109629,0.093633,0.011762,-0.055282,-0.004156,0.092696,-0.104283,-0.066273,-0.090393,-0.009088,-0.004302,-0.097413,0.08676,-0.09599,0.116704,-0.086046,-0.017131,0.023373,-0.05556,0.114955,-0.086179,-0.006929],[0.792462,1.114976,0.317226,0.118727,0.014839,-0.062581,0.121481,0.009329,0.064313,-0.033693,0.180274,0.258207,0.115016,0.020736,0.368803,-0.208878,0.994686,0.068859,0.04149,0.334574,0.042824,-0.078923,0.735702,-0.120692,0.019919,0.12419,0.315448,0.045598,0.091979,0.549621,-0.590305,0.03548,0.160097,-0.060817,0.10738,-0.495372,0.018523,1.716195,0.044854,0.65244,0.044234,-0.034306,0.045332,0.498543,0.051079,0.359229,0.807053,-0.106255,0.124719,0.183387,-0.034224,0.74906,1.473867,1.678811,0.542385,0.058995,0.87937,0.102478,-0.231135,0.103585,-0.082732,0.108177,0.236147,0.229063],[0.092964,0.040205,0.041738,-0.074017,0.115936,0.032762,0.073854,-0.028263,0.090528,0.110888,-0.095781,0.070904,-0.082611,-0.086059,-0.136032,0.004717,-0.125418,-0.078622,-0.062836,0.001837,-0.12272,-0.057305,-0.030657,0.011225,-0.056453,0.044783,-0.114041,-0.105861,-0.017771,-0.099153,0.047224,-0.08544,-0.042065,0.020349,-0.109467,0.096765,-0.088368,-0.034015,-0.076464,-0.078151,-0.048199,-0.111235,0.042713,-0.03197,0.090709,0.052764,0.07717,0.036778,0.065682,0.117048,0.10263,-0.127607,-0.059599,-0.152099,-0.026844,-0.044149,0.077075,0.019763,0.001376,-0.090419,-0.129588,0.019678,-0.093681,-0.088979],[1.560536,0.320105,0.183216,0.167857,0.048837,-0.071026,0.037856,0.063017,-0.131293,0.054631,0.592378,0.505521,0.11985,-0.082622,0.50726,-0.506016,-0.602946,0.166138,-0.059965,0.708367,0.085453,-0.104332,0.793446,0.042558,0.108991,-0.013227,0.302301,0.043925,0.035663,0.373211,-0.438237,0.572004,0.261679,0.161684,-0.107403,-0.447068,0.060087,0.34109,0.040954,-0.551132,0.028676,-0.096744,-0.078229,0.596251,0.388767,0.459302,0.619164,0.015723,-0.088819,0.558844,0.984604,1.638972,0.221182,0.994606,0.555288,0.118738,1.480938,1.200563,1.07724,0.023467,0.680268,0.030531,0.298011,0.216935],[-0.072499,-0.118515,-0.161169,-0.149428,-0.078464,0.119486,0.025014,-0.113078,-0.063896,0.029197,-0.070068,-0.085223,-0.046939,-0.03053,-0.033,0.007402,0.039512,0.063733,0.102874,-0.033526,-0.055815,0.000427,-0.141161,0.05114,-0.015081,-0.040035,-0.15057,0.06024,0.069772,0.066313,-0.061457,-0.003538,-0.040929,-0.095346,-0.078144,0.091147,-0.118287,0.068137,0.04367,0.027676,0.082322,0.061177,0.05391,0.03611,-0.098359,-0.116771,-0.040595,0.069396,0.087478,0.080132,-0.008552,-0.067555,-0.085853,0.035958,-0.114648,-0.051436,0.056143,0.06112,-0.021201,-0.084171,-0.128286,0.100878,-0.161951,0.062669],[0.099996,0.007745,-0.020131,0.08714,0.055122,0.118189,0.100977,-0.08197,0.07714,0.063041,-0.098593,0.049918,-0.064927,-0.074474,-0.00781,-0.01536,-0.03361,-0.092088,0.06838,0.124634,-0.027698,-0.084222,-0.006446,-0.108601,-0.101507,-0.04164,0.06841,-0.095764,-0.019948,-0.074944,-0.125253,-0.037971,-0.017421,-0.031039,0.091392,0.04111,0.067726,0.038958,0.013115,0.057782,-0.079744,0.063692,0.059539,-0.06328,-0.014148,-0.104742,-0.118036,-0.000138,0.022382,-0.026963,0.028548,-0.106259,-0.06871,0.07603,-0.121647,0.019628,0.086298,0.083743,0.032533,-0.113863,0.00598,-0.043957,-0.045324,0.0857],[-0.033651,-0.089355,-0.14512,0.048215,0.006032,0.123458,0.025563,-0.11649,0.030926,0.114381,0.009241,0.013547,-0.093913,-0.074954,0.058138,-0.105662,-0.056558,-0.041196,0.041885,0.047708,-0.095209,-0.049826,0.113313,0.014714,0.063382,-0.063063,0.057066,-0.026758,-0.042133,-0.002923,-0.072304,-0.076012,-0.062198,-0.039928,-0.071094,0.0287,-0.157085,0.120801,0.115933,-0.018937,-0.029207,-0.114488,0.0587,0.098878,0.085965,-0.001243,0.022074,0.119776,0.018657,-0.077039,-0.17939,0.007454,0.050836,0.048279,-0.069724,0.05369,-0.053758,-0.06878,0.039053,-0.114585,0.061767,0.058137,-0.109181,0.020849],[-0.031442,0.01125,-0.033457,-0.122389,-0.012946,0.06099,-0.014543,-0.061552,0.003961,0.022811,-0.034877,-0.096936,-0.067018,-0.020379,0.045018,0.111159,0.00232,0.044755,0.071921,-0.054506,-0.041477,0.082913,0.089499,0.02962,-0.096598,0.070948,-0.103312,0.062478,0.014814,0.040377,-0.121843,-0.043947,0.053087,0.096211,-0.035786,0.111469,-0.027895,-0.075393,-0.05413,0.007778,-0.022217,0.0605,-0.069178,-0.035559,-0.123877,0.10203,-0.02352,-0.098539,-0.006032,-0.000228,0.034716,-0.01372,0.078633,-0.043128,-0.037414,-0.029684,0.022316,0.100153,-0.005752,0.096179,0.098193,-0.065081,-0.01074,-0.059007],[1.26422,0.736826,0.28254,0.051601,-0.082058,-0.084037,-0.122091,-0.069923,0.014651,0.038889,0.545421,0.34889,-0.003653,-0.112081,0.473169,-0.24943,0.202121,0.202,-0.038824,0.666032,-0.000137,0.070914,0.928706,-0.045509,-0.030386,0.065566,0.118687,0.073991,-0.078514,0.587053,-0.732995,0.218752,0.300832,-0.147663,0.107144,-0.271104,0.19091,0.992422,0.001401,0.417461,0.029775,-0.094381,0.051257,0.486714,0.236424,0.328331,0.715455,-0.045238,0.092235,0.33388,0.44998,1.29658,0.82971,1.390124,0.485661,0.078587,1.112213,0.698094,0.429458,0.078309,0.344644,-0.076451,0.33753,0.216688],[1.023996,0.837959,0.319536,0.164562,-0.11899,0.11287,0.094763,0.12297,0.047857,-0.029488,0.534994,0.561707,-0.047796,-0.020433,0.57405,-0.185276,0.512785,0.204996,-0.064237,0.506559,-0.029023,0.064967,0.833624,-0.096557,-0.015701,-0.101932,0.114204,0.113953,-0.062878,0.52155,-0.665595,0.223955,0.210028,-0.016143,-0.017292,-0.207572,0.154196,1.339227,-0.113368,0.522771,-0.101841,-0.026549,-0.02589,0.499949,0.401235,0.47226,0.589269,-0.078393,0.094388,0.294104,0.391129,1.173137,0.959074,1.512825,0.500938,0.081583,1.239862,0.48204,0.354715,-0.029388,0.212318,-0.045852,0.348895,0.097775],[-0.07065,-0.075872,0.033798,0.017738,-0.03562,0.106682,-0.107907,0.044056,-0.068781,-0.028464,-0.120375,-0.093313,-0.106056,0.054534,-0.046938,0.065388,-0.067744,-0.030971,0.015131,0.104741,-0.033689,0.072465,0.034484,0.076025,0.078964,0.050727,-0.037693,-0.035083,0.048663,0.06813,-0.006672,0.062659,-0.075202,0.070457,-0.015339,-0.086021,-0.060736,-0.095462,0.025215,-0.074133,-0.035795,-0.007832,-0.07627,0.00321,-0.015864,0.039593,0.090301,-0.075459,0.068343,-0.002648,-0.071444,-0.056689,0.031817,0.026027,-0.004038,-0.062231,0.063037,0.018546,-0.121516,-0.022091,-0.033914,-0.053339,-0.069337,-0.101408],[0.091658,-0.145621,0.103484,-0.113343,-0.030327,-0.051208,-0.066906,0.044442,0.072449,-0.082113,-0.070451,0.032357,-0.01511,0.030444,0.03391,-0.077652,-0.087429,0.032204,-0.045774,-0.114639,-0.063052,-0.058121,0.09301,0.02404,0.053834,0.016791,-0.095975,0.090205,-0.019431,-0.063817,0.089362,-0.063676,0.013558,-0.131802,0.064053,0.049651,-0.115646,0.054898,0.013756,-0.076818,0.106579,0.053684,0.043927,-0.076539,-0.099953,-0.098703,0.024917,0.033673,-0.074812,0.095901,0.065989,-0.059916,0.031412,-0.08443,0.013603,0.104042,-0.141957,-0.071499,-0.013372,0.018641,-0.134122,-0.082238,-0.023884,-0.031969],[-0.004296,-0.047129,-0.022488,-0.039641,0.014367,-0.007215,0.04489,0.085312,-0.062381,-0.064756,0.007692,-0.158628,0.081232,0.057747,-0.047618,-0.087316,-0.044056,-0.146274,-0.11246,0.054721,-0.112116,-0.103719,-0.079813,0.00702,0.028629,-0.061598,-0.060534,-0.027914,0.104591,0.039974,0.035675,-0.043352,0.045966,-0.17086,0.052227,-0.13558,0.04973,-0.125747,0.046444,-0.118923,0.072956,0.022856,0.107255,-0.128377,0.013499,-0.149671,-0.116027,0.047545,-0.02104,-0.113886,-0.15332,-0.079661,-0.00107,0.075691,0.070025,0.002049,-0.113081,-0.126976,0.096456,-0.069693,-0.076397,-0.100864,-0.133916,-0.024092],[0.584873,0.838268,-0.028695,-0.095943,-0.024768,-0.004834,0.054333,0.091315,0.085412,-0.070798,-0.573939,0.266619,-0.009536,0.068992,0.058143,-0.387516,0.908545,0.130739,0.080841,0.881466,-0.06719,0.007296,0.83392,-0.05037,0.087425,-0.054223,-0.091367,-0.101959,0.110513,0.278325,-0.150916,-0.467474,-0.094827,-1.023786,-0.068974,-0.85643,0.021465,2.421275,0.003045,-0.222507,0.033548,-0.042611,-0.099979,0.967493,-0.440082,-0.008806,0.879181,0.079025,-0.099271,-0.368233,-1.944035,0.270495,1.98776,2.074162,0.754063,0.010467,0.191488,-1.221143,-1.456197,-0.104851,-0.963337,-0.110527,-0.000607,-0.123128],[-0.088452,0.083537,-0.108838,-0.127721,-0.097715,-0.073782,0.122433,0.015785,-0.021886,-0.036735,-0.137914,-0.064907,0.065853,0.084481,0.082312,-0.010448,-0.071149,-0.104812,0.121482,-0.140573,0.029593,-0.011802,0.084747,0.07322,-0.03158,-0.10372,-0.002185,-0.08743,-0.013183,0.01299,0.034064,-0.033617,-0.107755,-0.099943,-0.1184,0.014674,-0.102937,-0.045595,-0.059219,-0.102655,0.084287,0.07074,0.087768,0.103365,-0.111432,-0.081714,-0.115583,0.083935,0.073651,0.055353,-0.134142,-0.130119,0.099645,-0.109885,-0.107569,0.046019,-0.108345,-0.063078,-0.002287,0.102404,-0.005351,-0.110618,0.042663,0.102882],[-0.092749,-0.045796,-0.137844,-0.111734,0.042066,0.058398,0.051689,-0.117736,-0.030303,0.053274,-0.029912,-0.083707,-0.064569,0.118522,-0.146516,-0.1302,0.085531,-0.124485,0.075535,-0.104166,-0.01691,-0.060396,0.082304,0.086658,0.006006,0.002997,-0.096587,-0.066815,-0.047281,-0.004483,-0.070239,0.068381,-0.030395,-0.014228,-0.077679,0.033041,-0.163592,0.029205,0.044851,0.005341,0.087972,0.030001,-0.034522,-0.095185,-0.132861,0.017468,0.022692,-0.095347,0.033466,-0.096106,0.087491,-0.061283,0.097933,0.108522,0.063508,0.085426,-0.008401,0.026051,-0.126075,-0.028537,-0.031568,0.060651,-0.098024,0.0097],[0.763467,1.218539,0.25057,-0.028036,0.059878,-0.042866,0.108282,-0.003208,-0.027547,-0.078858,0.253183,0.25333,0.093101,-0.081776,0.308134,-0.139834,1.419067,0.089441,0.001684,0.232602,0.099422,0.080983,0.533761,-0.10014,0.073128,-0.07592,0.199693,-0.033291,0.022353,0.28984,-0.48499,-0.222741,0.04743,-0.250865,0.027921,-0.269169,0.003315,2.13841,0.103134,1.00081,-0.018146,-0.102356,0.029334,0.486553,-0.146435,0.068388,0.859265,0.122062,-0.111806,-0.088337,-0.448947,0.299486,1.649549,1.991881,0.667458,-0.091961,0.494416,-0.378628,-0.376656,-0.085377,-0.235942,-0.057939,0.096506,0.24595],[-0.082276,0.004336,0.051672,-0.057894,0.012907,0.009282,-0.001597,0.075046,0.067637,-0.066946,0.064995,0.031479,-0.019559,0.108829,-0.030865,0.03697,-0.155855,0.061287,0.117836,-0.127348,-0.111881,-0.036381,-0.102247,0.033398,0.055642,-0.015927,0.040202,0.004737,-0.036739,-0.147249,-0.008907,-0.173621,-0.048453,-0.021169,-0.070006,0.02485,-0.024864,0.032318,0.078181,-0.150398,-0.092748,-0.045878,-0.089925,-0.009919,-0.127386,-0.137063,-0.014182,0.07544,-0.03634,-0.182927,-0.009518,0.014692,0.052897,-0.033809,0.041054,-0.111767,0.070753,-0.107235,-0.123799,0.089709,-0.073655,0.077142,-0.136961,0.045892],[0.066733,-0.045636,0.038296,-0.152225,-0.027602,0.038047,0.070636,-0.066745,0.079542,-0.04114,-0.098504,-0.035902,-0.099563,-0.114725,-0.01687,-0.056257,-0.018967,-0.078912,-0.091417,-0.184212,0.119612,-0.108366,-0.046196,0.101523,0.095497,-0.078813,-0.10087,-0.099942,0.078409,-0.179552,-0.178429,-0.107327,0.040097,0.053691,0.083756,0.074381,-0.120833,-0.094924,-0.076792,0.010753,0.048623,0.025938,-0.096165,-0.018405,-0.090228,-0.083129,-0.085398,0.006213,-0.109602,0.037559,-0.080893,0.008925,-0.000155,0.02439,0.009759,0.070585,0.036215,-0.001673,0.052819,-0.054334,-0.092286,0.059688,-0.029494,-0.067316],[0.219846,-1.389289,0.510141,0.460302,0.028718,0.055648,-0.123447,-0.020566,-0.046371,-0.032635,0.716263,0.520489,0.019945,0.077798,0.263376,-0.023477,-1.612993,0.27854,0.02563,0.436207,-0.006037,0.05308,0.407048,0.11338,0.007246,0.004454,0.4283,0.01725,-0.081052,0.197442,-0.082267,0.525603,0.506619,0.582044,-0.071837,-0.986675,0.519538,-1.419281,0.05673,-1.063033,0.122259,-0.118398,0.016252,0.299525,0.601802,0.629574,-0.004468,0.054888,0.096358,0.841534,1.640284,1.239486,-1.710893,-0.278137,-0.036011,-0.042887,0.814078,1.603432,2.099902,-0.030114,0.933302,-0.103992,0.640982,0.30151],[0.99903,0.735452,0.193892,-0.023497,0.019241,0.076413,0.094253,0.039385,-0.021093,0.008985,0.486529,0.358601,0.090351,-0.120352,0.378116,-0.248023,0.444639,0.119931,0.108913,0.558761,0.143156,-0.052946,0.718799,-0.015871,-0.025175,-0.054984,0.213211,0.112927,-0.06852,0.526073,-0.588664,0.284719,0.227971,-0.17325,0.051589,-0.402211,-0.011165,1.435525,0.103611,0.512914,0.101532,0.02592,0.032041,0.590631,0.258395,0.357598,0.759463,-0.032289,-0.030008,0.198594,0.410403,1.235537,1.00803,1.510658,0.587329,-0.0741,1.173792,0.388236,0.327759,-0.023454,0.109091,0.115611,0.245516,0.265979],[0.870712,0.921934,0.243042,0.075746,-0.036885,-0.024547,-0.101486,0.075972,0.063184,0.089882,0.364323,0.462361,0.117826,0.040936,0.511298,-0.230578,0.681945,0.105525,0.037661,0.340064,-0.01616,-0.077124,0.66142,0.086868,0.098336,-0.017232,0.236638,-0.029276,0.026502,0.411842,-0.711264,0.050205,0.282705,-0.146454,-0.068357,-0.355894,-0.092147,1.575311,0.095957,0.714347,0.029783,-0.117746,-0.023511,0.536119,0.097785,0.284301,0.781779,0.035897,0.058434,0.022477,0.157566,0.91483,1.276376,1.741721,0.439418,0.035764,0.881322,0.341415,0.14008,0.013909,0.008284,0.047129,0.097533,0.20191],[0.077546,-0.121251,-0.063093,0.001769,0.021697,0.001719,0.10754,-0.032483,0.032244,0.066245,-0.051664,0.054253,0.081637,0.055662,-0.057919,0.08115,-0.099654,0.011206,0.025099,0.060803,-0.102458,0.021792,-0.099412,0.066254,0.042924,-0.097236,-0.035253,0.034967,0.053249,0.083778,0.028709,-0.003585,0.039252,-0.145704,0.083341,-0.014697,0.043318,0.008371,-0.006592,0.060561,-0.07287,0.03525,0.054797,-0.071911,0.017858,-0.151069,-0.090561,0.060776,0.064427,-0.142163,0.015833,-0.015674,0.094592,-0.149347,-0.057219,-0.070792,-0.103463,-0.047842,-0.14231,0.097932,-0.071639,0.043799,-0.100981,-0.026753],[-0.096224,0.09525,0.081985,0.074638,-0.043759,0.077798,-0.104438,0.057355,-0.015429,-0.103584,-0.125077,-0.126639,0.023424,-0.045211,-0.067764,0.12143,-0.065525,0.01868,-0.022005,0.069327,0.037302,0.079157,0.023998,-0.027396,0.110479,-0.008911,-0.097427,0.038899,-0.015168,-0.099095,-0.007126,-0.018868,-0.072277,-0.094841,-0.053195,-0.05062,-0.010895,0.103527,-0.073267,-0.081653,-0.083793,-0.004743,0.008764,-0.113636,0.048272,-0.119367,0.08927,0.023524,-0.012598,-0.072347,0.037071,0.068144,-0.112761,-0.048899,0.057297,-0.023426,-0.092043,-0.059496,-0.014285,-0.023336,-0.085662,-0.078312,0.010593,0.062042],[0.067751,-0.07062,-0.017961,-0.16546,0.066608,0.119444,0.065093,-0.049423,0.101915,-0.118385,-0.072509,-0.094362,-0.124683,-0.071309,-0.143054,-0.021113,-0.076875,-0.007629,-0.028119,0.054678,0.014159,0.103618,0.025974,-0.106006,-0.083946,0.075291,0.051758,-0.106689,0.001829,-0.112712,0.053225,0.072155,0.025639,0.031073,-0.011725,0.067109,-0.123666,-0.034858,-0.03289,-0.124916,-0.059236,0.030307,-0.011153,-0.121116,-0.072188,-0.019463,-0.149305,0.075492,-0.106273,-0.055869,-0.132671,-0.141828,-0.091276,0.079638,0.04552,0.044926,0.033494,-0.092525,0.044267,0.076271,-0.154084,-0.095791,-0.012003,-0.054486],[0.896533,0.811892,0.318099,0.045619,-0.000277,-0.120839,0.109674,-0.082632,0.035431,0.016233,0.364636,0.45244,-0.033299,-0.035068,0.559331,-0.35312,0.818753,0.06233,-0.041766,0.545002,0.042123,-0.116377,0.867246,-0.062025,0.108061,-0.039231,0.337358,0.036875,-0.006038,0.480383,-0.638432,0.07189,0.245376,-0.063013,-0.01566,-0.246498,0.061784,1.466559,-0.068119,0.794956,-0.050636,0.078951,-0.121424,0.453165,0.124195,0.386929,0.819417,0.049189,-0.042978,0.072099,0.07641,0.931803,1.33701,1.539494,0.621826,0.100346,1.069032,0.195275,0.140472,-0.0371,0.163533,-0.011726,0.171831,0.312047],[1.106946,0.822837,0.202843,0.129595,0.017973,-0.025109,0.024089,-0.098393,-0.01567,0.088601,0.291248,0.378867,0.078315,0.002835,0.488459,-0.312241,0.410265,0.205533,-0.012394,0.471682,0.086586,-0.104043,0.767919,0.012599,-0.038793,0.068032,0.131004,-0.036037,-0.052537,0.588684,-0.603701,0.174446,0.254518,-0.114859,0.114428,-0.131572,-0.00138,1.428872,-0.022357,0.581144,0.037378,0.124189,0.037716,0.354152,0.278268,0.531145,0.613783,-0.060137,-0.099636,0.158291,0.250719,1.198491,1.058397,1.621424,0.606514,0.001847,1.253951,0.569112,0.249041,0.063074,0.115541,0.096527,0.159149,0.24018],[1.004261,1.124534,0.296591,-0.024091,0.050636,0.073737,-0.065096,-0.081088,-0.10537,-0.029531,0.276906,0.445897,-0.000882,-0.033061,0.591357,-0.172729,0.851367,0.076255,-0.073492,0.466992,-0.096735,0.021841,0.709439,0.048346,0.08563,-0.092991,0.192499,-0.098767,0.033359,0.522718,-0.676424,0.148914,0.2686,-0.281747,-0.006799,-0.430471,0.068411,1.770925,-0.013445,0.65264,0.087929,-0.114256,-0.042929,0.539237,0.343073,0.492071,0.733899,0.041712,-0.109779,0.09793,-0.050655,0.920867,1.281422,1.697678,0.684212,0.097418,0.912739,0.266914,-0.107344,-0.035422,0.073828,0.032053,0.284342,0.159445],[0.076967,-0.117316,-0.08571,-0.008501,-0.121438,-0.118816,-0.110967,0.100499,0.027419,-0.039884,-0.005137,-0.108952,-0.118056,-0.087172,-0.12093,0.082239,-0.043741,-0.033743,-0.107643,0.020703,-0.018754,-0.085098,0.080145,0.105364,-0.089097,0.070823,-0.020297,-0.00118,0.053206,-0.02279,0.106205,0.076908,-0.081141,-0.07607,-0.12385,0.040021,-0.094023,-0.104772,-0.080121,-0.123584,-0.10178,0.111496,0.069823,0.110753,-0.060635,-0.051269,-0.043858,0.002441,-0.089721,0.018325,-0.080112,0.019753,0.1145,0.021112,0.091181,-0.089026,-0.01764,-0.077185,-0.013868,-0.049725,-0.070974,-0.120743,-0.046349,0.01674]],"b":[-0.035863,-0.116418,0.050747,0.092686,0.210889,-0.035053,0.043739,0.25269,-0.11045,0.069358,0.224701,0.108827,-0.095557,0.358353,0.427816,-0.036586,-0.083457,-0.138265,-0.057024,0.445225,-0.140587,-0.033685,0.019393,-0.131899,-0.07792,-0.037704,-0.015044,0.320745,0.111131,0.021971,0.116206,-0.038966,0.256164,0.216474,0.259263,-0.113748,0.236584,-0.123272,-0.025477,0.056055,-0.106781,-0.133473,-0.1019,0.181287,0.270743,-0.076221,-0.009766,-0.006088,-0.41084,0.041911,-0.020587,0.506002,-0.054218,0.046631,0.191532,0.32811,0.346708,-0.11114,-0.10694,-0.009923,0.368947,0.390846,0.293393,-0.022979]},{"W":[[0.073713,0.004037,0.094718,-0.063759,-0.402172,0.005567,0.037053,-0.635954,-0.03499,0.09078,-0.295146,-0.110609,-0.019381,-0.499466,-0.776373,-0.076284,-0.061762,0.04628,0.001484,-0.626591,0.090525,0.04713,0.021759,-0.081349,0.086542,-0.088174,0.023675,-0.721893,-0.485695,-0.076366,-0.182928,-0.096826,-0.350017,-0.998813,-0.721455,-0.061399,-0.539547,0.012961,-0.047765,0.04774,0.113872,-0.081453,-0.064352,-0.300077,-0.39182,0.039704,0.109493,0.056725,-1.388111,-0.040773,-0.050932,-0.809976,-0.004505,0.084634,0.708126,-0.377899,-0.45101,-0.058537,-0.033874,0.078216,-0.492555,-0.415798,-0.717045,-0.034183],[-0.002185,-0.094387,0.016952,-0.10734,-0.542149,0.095427,0.087527,-0.393503,-0.089343,-0.102634,-0.497913,-0.55434,0.087244,-0.550312,-0.297538,0.017761,-0.043587,0.086978,0.063556,-0.426882,-0.052957,-0.033307,-0.007978,-0.011399,-0.014841,-0.051948,-0.90169,-0.317196,0.492924,0.044624,-0.593647,0.094642,-0.510884,-0.678208,-0.349847,-0.101912,-0.395529,0.018457,-0.588226,0.101444,0.090157,0.069332,-0.001128,-0.554947,-0.551832,0.044181,-0.028282,0.058138,-0.113514,0.002266,-0.050172,-0.290451,0.074145,-0.024492,-0.988416,-0.49921,-0.424153,-0.065345,0.047664,0.033461,-0.48729,-0.536316,-0.615693,0.097712]],"b":[-0.511641,-0.14886]}],"reinforce":[{"W":[[0.335907,0.365186,-0.110775,0.40481,-0.097986],[-0.302199,-0.600064,0.630351,0.822376,-0.392674],[0.492841,0.192585,0.252248,-0.06271,0.220645],[0.343646,0.77567,-0.361651,-0.686546,0.050979],[-0.206048,-0.052446,-0.18164,0.296668,-0.353017],[-0.20617,-0.126282,-0.268897,0.042209,-0.441704],[0.403883,-0.379894,0.345261,0.074425,-0.145212],[0.276356,0.069699,0.361332,0.048889,-0.141039],[0.091958,-0.116375,0.167286,0.363041,0.229738],[-0.201128,0.235573,0.069429,0.212263,-0.272579],[-0.505457,-0.250389,-0.232017,0.447065,0.16759],[-0.213732,-0.249207,0.267442,0.674912,-0.317751],[0.028158,-0.305241,0.137899,-0.154012,0.137034],[-0.093173,0.370915,-0.265064,-0.266717,-0.266733],[0.805534,0.56006,0.11174,-0.740335,-0.4536],[-0.629185,-0.583332,0.631524,0.596624,0.494703],[-0.547791,-0.632257,0.643645,0.358215,0.360872],[0.283091,0.662181,-0.75142,-0.665981,0.092549],[0.086347,-0.131656,0.256744,0.292375,-0.324307],[0.209408,0.850556,-0.43567,-0.557312,-0.432721],[-0.256106,0.102415,-0.053903,-0.324626,0.002077],[-0.305483,-0.379415,-0.246264,-0.391407,-0.284758],[0.437866,0.072076,0.124787,-0.423149,-0.293718],[-0.148858,0.069931,-0.393513,-0.192692,-0.267733],[0.001239,-0.16641,-0.03099,-0.303045,-0.306965],[-0.260905,-0.15308,-0.352977,0.374975,-0.088756],[0.714866,0.506748,-0.788886,-0.145817,-0.192902],[-0.171429,-0.371219,-0.444602,0.127953,-0.097691],[0.174111,-0.367012,0.332024,-0.328279,-0.077222],[-0.221457,-0.055156,0.588227,0.663458,-0.338997],[0.482377,0.197513,-0.424915,-0.763717,0.36716],[-0.671373,-0.095685,0.548973,0.56086,-0.122215],[0.774689,0.479163,-0.297675,-0.785859,0.158495],[-0.446503,-0.554998,0.771608,0.516838,-0.108252],[-0.226352,-0.021357,0.249707,-0.114278,-0.255169],[-0.544388,-0.729381,0.47955,0.719905,-0.421025],[0.473758,0.617009,-0.313895,-0.590766,0.193028],[0.675581,0.651031,-0.495611,-0.598983,-0.022881],[-0.077403,-0.138615,0.275697,0.375966,-0.04662],[0.129956,0.240991,-0.220485,-0.117195,0.116606],[-0.410295,-0.171662,0.380549,0.167293,-0.034978],[-0.269628,-0.273608,-0.400599,-0.145775,0.151026],[0.285153,0.206477,-0.395312,-0.268937,-0.070578],[0.933552,0.5769,-0.625646,-0.378244,-0.061976],[0.121459,0.766115,-0.554023,-0.495749,-0.44489],[0.749871,0.792105,-0.221709,-0.789628,-0.441373],[-0.454466,0.220148,0.365738,0.506175,0.296121],[0.113186,-0.004379,-0.340109,-0.38316,-0.418301],[0.183072,-0.219568,-0.090003,-0.257374,-0.081493],[-0.267621,-0.252446,0.077968,-0.208265,0.273385],[-0.114747,-0.264153,-0.098139,-0.269872,-0.077501],[-0.676687,-0.017936,-0.038655,0.509163,0.252561],[0.317297,-0.345719,0.32096,-0.222161,0.151364],[0.857191,0.374435,-0.243516,-0.414566,-0.373416],[0.032652,-0.621998,0.625492,0.675724,0.500791],[-0.114288,-0.376248,0.091748,0.238253,-0.445116],[0.366256,0.223401,-0.394006,-0.682327,-0.203977],[-0.561144,-0.850614,0.85952,0.902288,0.044164],[0.265247,0.169446,-0.866962,-0.946296,0.066372],[-0.245541,-0.287503,-0.034893,-0.148927,-0.144683],[0.434595,0.341865,-0.497047,-0.601977,-0.272428],[0.374992,-0.178969,0.118502,-0.155168,0.036341],[0.810506,0.620092,-0.763427,-0.237909,0.372293],[0.424059,0.616863,0.144194,-0.402302,0.068786]],"b":[-0.316834,0.038413,0.306797,0.179503,-0.282992,-0.358614,-0.30561,-0.441345,-0.375244,-0.12415,0.297952,0.016058,-0.340153,-0.358765,0.216635,-0.2095,0.056492,0.198122,-0.218093,0.108422,-0.047341,-0.105803,-0.236466,-0.398663,-0.361508,-0.239466,0.379742,-0.216011,-0.300316,0.103376,0.118933,0.288697,0.339152,0.288561,-0.443413,0.073109,0.251305,0.082362,-0.276266,0.411386,-0.165427,-0.254619,-0.403188,0.10253,0.192981,0.112985,0.101925,-0.339161,-0.417647,-0.014976,0.373843,0.236354,-0.274966,0.070093,-0.252003,-0.224546,0.110941,0.294388,0.305818,-0.41059,0.334722,-0.315416,0.157304,0.368323]},{"W":[[0.001755,-0.184489,-0.080939,0.075334,0.072907,-0.027233,-0.025588,-0.052099,0.079237,0.059556,0.017094,-0.198295,-0.101469,0.01352,0.143615,-0.382865,-0.155571,0.235577,0.012566,0.429241,-0.041856,-0.113199,-0.103003,-0.059752,-0.06354,0.038944,0.052871,-0.048903,0.119179,-0.03973,0.177174,-0.134353,0.041969,-0.06544,-0.083284,-0.336413,0.069606,0.418805,-0.084103,0.094706,0.089552,0.020278,-0.021764,0.335872,0.085498,0.358588,0.008904,-0.015802,-0.049419,0.044963,-0.074904,0.073042,-0.027094,0.407509,-0.151678,0.023954,0.288276,-0.082233,0.120386,0.097575,0.22517,-0.060899,0.003122,0.134758],[0.097952,-0.095443,-0.009663,-0.123266,-0.102325,0.024143,0.033254,0.026498,-0.034021,0.115322,0.017872,-0.073761,-0.007077,0.030018,0.043774,-0.088385,0.046849,-0.06386,-0.103868,-0.068276,0.120551,0.106857,0.111936,0.073376,0.094431,-0.016731,-0.068778,0.062457,-0.064773,-0.084358,-0.039917,0.026232,0.06435,-0.048551,-0.073571,0.016862,-0.073679,-0.081383,0.065156,-0.020998,0.114223,0.121598,0.037388,0.04302,0.028785,0.001958,-0.009092,0.001718,0.046678,0.116221,-0.032395,-0.052839,-0.030271,-0.060391,0.021255,0.093306,0.097747,0.057391,-0.091991,-0.067088,-0.027464,-0.023041,0.010281,-0.114746],[0.032901,-0.37176,-0.05786,0.01537,0.108915,-0.118367,0.094296,-0.004202,-0.019633,0.076969,-0.038414,-0.029645,0.090377,-0.108526,0.168575,-0.331038,-0.110478,0.164537,0.036896,0.36241,-0.02711,0.118765,0.092283,-0.004696,-0.117566,0.005478,0.009642,0.101649,-0.075886,-0.074058,0.047193,-0.041113,0.207031,-0.089251,0.072396,-0.14018,0.170626,0.401048,-0.018934,0.078751,-0.041938,0.058533,-0.027308,0.363759,0.192749,0.350256,-0.005427,0.124186,0.085342,0.077901,0.037555,-0.119448,-0.069517,0.329442,-0.262487,-0.053856,0.217051,-0.287295,0.046118,-0.123229,0.041855,0.047664,0.187928,-0.004078],[-0.03636,0.055063,-0.076595,-0.0735,0.077016,-0.108913,0.015284,0.110423,0.021436,0.041531,-0.085936,-0.016927,0.006873,0.030679,0.033844,0.108616,-0.101912,-0.010032,-0.07051,-0.098883,-0.01001,-0.11003,0.087237,0.014477,-0.06737,0.065322,-0.13182,-0.04835,-0.024352,-0.12129,-0.083179,-0.034855,0.080753,0.1059,0.079533,-0.088526,-0.096334,0.109087,0.06437,-0.010879,-0.001898,-0.100462,-0.041736,0.1357,-0.044466,-0.011864,-0.119293,-0.069926,-0.002552,-0.085446,-0.029302,0.038262,-0.122272,0.065614,-0.082651,-0.061006,0.036359,0.085356,-0.042908,-0.051321,-0.126744,-0.064457,-0.124798,-0.043326],[0.019506,-0.46807,0.133695,0.226621,-0.122368,-0.059704,0.040769,-0.025682,-0.020273,-0.05766,0.064499,-0.250831,0.10366,0.008065,0.156344,-0.257167,-0.1713,0.108017,-0.017637,0.575844,-0.105846,0.028373,-0.11061,0.065538,0.046183,0.005299,0.160441,0.000141,0.069169,-0.20236,0.079574,-0.037772,0.231425,-0.071614,-0.090897,-0.207624,0.057831,0.501598,-0.104876,-0.001025,0.083758,0.017431,-0.072807,0.551196,0.12312,0.515627,-0.177293,-0.039484,-0.120697,-0.08999,0.064167,0.103229,0.037111,0.572408,-0.13242,0.080991,0.477571,-0.106549,0.075466,0.114924,0.200679,-0.058447,0.046871,-0.067812],[0.037397,-0.119229,0.025949,0.012305,-0.1086,0.034063,-0.010166,0.057102,0.060963,-0.126982,0.086637,0.08383,0.049735,-0.114245,-0.06612,-0.036981,-0.060742,0.042148,0.045446,0.095805,-0.04169,0.042067,0.043493,-0.104074,-0.121252,-0.064861,0.059846,-0.117682,-0.108804,0.048544,0.039149,0.079948,-0.121801,-0.112997,0.064123,0.092822,0.047153,0.004542,0.041197,0.090971,-0.080651,-0.056751,0.087433,-0.104976,-0.090766,0.070227,0.011556,0.040384,-0.05298,-0.030432,0.088603,-0.102916,0.011352,0.047081,-0.11073,0.121397,-0.082364,-0.055403,-0.061568,-0.081457,-0.144533,0.070481,0.005655,-0.144066],[-0.074449,0.586193,0.110987,-0.043993,-0.074787,-0.0548,-0.018869,-0.02286,-0.102051,0.022214,0.144648,0.231383,0.017329,-0.049544,-0.074195,0.485861,0.216098,-0.256028,0.055285,-0.466794,-0.058006,0.120463,-0.063113,0.084468,0.063416,-0.104801,0.028509,-0.114934,-0.069252,0.153156,-0.116163,0.304472,-0.059929,0.275554,-0.111614,0.47786,-0.050042,-0.564957,-0.006894,0.127583,0.124829,-0.076349,-0.061513,-0.489134,-0.126174,-0.358159,0.248743,-0.028344,0.069446,0.22673,0.016603,0.20579,0.083726,-0.339353,0.203855,-0.070517,-0.460877,0.331449,-0.014714,-0.071358,-0.032422,-0.044798,0.034283,0.040441],[-0.103506,-0.076999,-0.117817,0.03425,-0.083819,-0.010415,0.026969,-0.068549,0.020946,-0.122053,-0.117639,-0.127145,-0.03781,-0.045537,0.003894,-0.021412,0.02922,0.08547,0.044849,-0.052621,-0.111922,0.045275,-0.062864,0.06361,0.083561,0.048215,0.092625,0.118725,0.026467,-0.105064,0.082434,-0.075728,-0.087153,0.091085,0.096851,0.029293,-0.020557,-0.119931,-0.012976,0.09177,0.031832,0.010702,-0.025956,-0.056016,0.060141,-0.006462,0.052479,-0.022125,0.054614,0.021874,-0.004412,0.050141,0.088591,0.106448,0.070578,-0.031962,-0.118623,-0.00066,-0.029371,-0.032603,-0.034959,0.005879,0.062865,0.011573],[-0.044387,-0.051403,-0.030954,-0.048313,0.112403,0.066206,0.112872,0.000399,0.025209,0.043346,-0.118319,0.011162,-0.008361,-0.070082,-0.096993,0.110659,0.101633,0.057934,0.119281,-0.050726,-0.02159,0.047327,-0.020653,-0.024529,-0.10332,0.033583,-0.075541,0.004546,0.121872,-0.038477,-0.039399,0.075414,-0.045957,-0.010735,0.116717,-0.051247,-0.089426,-0.069955,-0.034656,-0.059312,-0.064866,0.050493,0.021242,-0.040008,-0.097114,-0.039357,-0.052755,-0.040677,-0.112765,0.026929,-0.09184,-0.09735,-0.102129,0.052173,-0.075253,-0.051594,0.09798,0.066371,0.071674,-0.118688,-0.089637,-0.047189,0.103262,0.012788],[-0.093487,0.000783,-0.097084,-0.027387,-0.034372,0.108208,0.038717,-0.021796,0.021116,-0.036083,0.049113,0.049445,0.033568,-0.048722,0.106644,-0.018046,-0.048665,0.078289,0.101882,0.124395,0.037032,-0.042612,0.063487,0.107244,-0.122604,-0.015486,-0.085246,0.023295,0.051698,-0.025823,-0.010457,0.056264,-0.021009,-0.104972,0.100017,-0.062914,-0.013732,0.011791,-0.007512,-0.117586,0.05735,-0.056779,-0.064832,0.029864,-0.065233,-0.05777,-0.042119,-0.04696,-0.052205,-0.033711,0.032484,-0.101152,-0.07566,0.001824,0.017384,0.069037,-0.087805,0.0399,0.071049,0.069408,-0.116428,-0.047701,-0.107446,-0.079101],[0.063618,-0.310907,0.069256,0.047845,0.018995,-0.075607,0.062486,-0.054672,-0.038229,-0.110402,-0.036814,-0.006794,0.060672,-0.066693,0.126222,-0.379344,-0.248627,0.246197,0.004843,0.456629,-0.062035,-0.05849,0.030143,0.046214,0.028037,-0.060243,0.213507,-0.018401,-0.076552,-0.132856,0.197606,-0.074422,0.071673,-0.164783,-0.032768,-0.358953,-0.031684,0.530276,0.115955,0.131675,-0.098561,0.067608,-0.077371,0.53125,0.233975,0.446428,0.018676,0.078197,0.002433,0.010453,-0.019217,0.033024,-0.022102,0.413535,-0.273041,-0.023885,0.277782,-0.228526,0.041676,-0.112431,0.126311,0.081122,0.195484,0.101937],[-0.070797,-0.380269,0.057182,0.168983,-0.107314,0.044823,0.105685,0.007572,-0.078234,0.100633,0.018272,-0.006646,-0.084536,0.072743,0.022824,-0.242213,-0.196544,0.198994,0.027676,0.431735,-0.029673,0.051342,-0.045214,-0.117822,-0.048025,0.097942,0.047679,0.03929,-0.046216,0.034636,0.132047,-0.020574,0.008356,-0.202786,0.004706,-0.29285,0.15633,0.28943,0.0656,0.132635,0.051156,0.042622,-0.120268,0.533555,0.105128,0.180362,0.055131,-0.050866,-0.008843,0.065735,-0.064677,-0.110666,0.038743,0.369911,-0.132414,-0.096039,0.311924,-0.223665,0.039662,-0.114455,0.173459,0.02408,-0.040445,0.120679],[0.043708,0.016918,-0.093541,-0.0014,0.120443,0.085736,-0.097359,0.114103,-0.000693,0.051481,0.075737,0.087608,-0.097442,0.109458,-0.104151,0.001234,-0.106638,-0.047994,-0.01432,-0.017069,-0.014621,0.009859,0.120817,0.072626,0.069934,0.050031,0.076256,-0.005769,0.009939,0.006474,-0.128587,-0.120697,-0.00498,-0.068777,-0.002294,-0.043981,-0.000725,0.070313,-0.050095,0.079188,0.090056,-0.095937,-0.096528,-0.118409,-0.088425,-0.067364,-0.028902,-0.030399,-0.063156,-0.058903,-0.066458,0.101962,-0.03786,-0.101279,0.034125,-0.00722,0.076168,0.05692,0.093863,-0.091545,0.060339,0.104905,-0.081098,0.094486],[0.087705,-0.324246,0.075765,0.085761,-0.109023,0.031598,0.037266,-0.081695,0.05448,-0.108426,0.067012,-0.042427,0.034032,-0.078429,0.168718,-0.327834,-0.104857,0.200284,0.097718,0.392358,-0.041236,0.034088,0.025404,0.100797,-0.065655,-0.004552,0.109526,-0.033199,0.085215,-0.091746,-0.026334,-0.111148,0.035263,-0.125481,-0.014527,-0.408887,0.050226,0.491572,-0.027411,0.124149,-0.038077,0.080302,0.030965,0.372301,0.165674,0.46446,-0.149354,-0.080797,0.122356,0.069555,-0.056887,0.052585,7e-05,0.304574,-0.134495,0.049186,0.30815,-0.158365,0.021371,0.086627,0.209561,0.068933,0.115211,0.067131],[-0.084438,0.216443,0.018999,-0.136591,-0.092328,0.084077,0.084831,-0.113524,0.02883,0.037893,0.180222,0.222095,0.114917,-0.040924,0.044297,0.306872,0.055222,-0.184661,0.008433,-0.175726,-0.056976,0.013767,-0.001058,0.031638,-0.067169,0.070505,0.046383,-0.086732,0.001211,0.105263,0.006534,0.241094,0.016617,0.124253,0.112267,0.165037,-0.05295,-0.323971,-0.114959,0.040611,-0.09569,0.012853,0.011976,-0.245995,-0.189436,-0.297543,0.145877,0.107199,-0.110922,0.086802,-0.062809,0.074674,0.137361,-0.13516,0.043917,0.077321,-0.153547,0.181865,0.059089,-0.049647,-0.082312,-0.063177,-0.014817,0.051588],[0.00996,-0.07033,-0.061713,0.036999,-0.109603,-0.019467,-0.002769,-0.050645,0.04549,0.008057,0.082094,-0.011101,-0.078892,0.088319,0.024065,-0.0358,-0.088148,0.023774,-0.119219,0.032922,0.061806,-0.10965,-0.081834,-0.089866,0.105063,0.106265,0.002401,0.117351,-0.041788,-0.121353,0.038197,0.044284,0.117109,-3.6e-05,0.0958,0.07662,0.084988,-0.129388,0.102932,-0.112065,0.112064,-0.00518,-0.110777,0.032216,-0.025443,-0.112274,-0.050936,0.012888,0.097356,-0.044157,0.068671,0.010046,0.010219,0.023918,-0.086811,-0.1039,-0.039276,-0.122487,-0.063797,0.005751,-0.082326,-0.051849,-0.027906,-0.019881],[-0.069002,0.006006,-0.017545,0.035749,0.005646,-0.062421,-0.043035,-0.001441,-0.077998,0.009786,-0.008826,0.048497,0.029583,0.093548,-0.004121,-0.092363,0.055876,-0.08448,-0.017182,-0.040475,-0.047431,-0.046248,0.114865,0.071557,0.034642,0.11737,-0.113278,0.020171,0.080022,0.083036,-0.099482,0.044486,-0.071211,-0.004884,-0.026084,-0.104371,-0.119239,-0.082237,0.056721,0.057179,-0.10872,-0.046943,0.002042,-0.108073,0.070432,0.113217,0.022108,-0.092877,0.029148,0.045377,0.09898,-0.066509,-0.111989,0.054919,0.007782,-0.040728,-0.052378,-0.064452,0.101187,-0.021567,0.090151,0.111581,0.015835,0.026627],[-0.008513,0.085852,-0.129572,0.032834,-0.020366,0.057077,-0.000557,-0.046283,-0.022063,0.067499,-0.106927,-0.082264,-0.028,-0.045341,0.04603,0.077895,-0.034923,0.100488,-0.052227,-0.067201,-0.050837,-0.086122,-0.093251,-0.111377,-0.110785,0.032625,0.061167,0.117356,0.106475,-0.01023,0.005302,-0.081124,0.031303,-0.123889,0.058959,0.022927,0.021031,0.037559,-0.057388,0.089072,0.059657,0.082112,0.01651,0.077327,0.081316,0.053495,0.07667,-0.022672,0.082192,0.00739,0.055804,0.103165,0.036439,-0.051374,-0.032009,0.035191,0.015071,-0.054476,0.07928,0.075101,-0.081029,-0.010185,-0.029204,-0.095125],[0.018232,-0.038374,-0.070538,-0.046199,-0.044569,0.11958,0.047946,0.123014,0.034274,0.028304,0.045381,0.015449,-0.098096,-0.073919,-0.03629,0.001879,0.047089,0.042126,0.099164,0.025447,-0.042662,-0.094003,-0.091551,-0.074667,0.0377,0.067534,0.103359,-0.039539,-0.00986,-0.043126,-0.006462,0.03412,-0.008752,-0.000219,0.015836,0.040547,-0.043931,-0.074537,0.029491,-0.020806,-0.056628,0.052495,0.001134,-0.024189,-0.066516,-0.022451,-0.112296,0.028436,0.001876,0.069849,0.002066,0.003989,0.034052,0.095117,-0.05907,0.074626,0.024565,-0.089395,0.037518,-0.074967,-0.045353,-0.059584,-0.091045,0.092441],[-0.105723,0.056102,-0.132586,-0.035418,0.007455,0.088864,-0.045237,0.035978,0.00911,0.073548,-0.013569,0.027351,-0.075511,-0.086864,0.091194,-0.098847,-0.040511,-0.035593,0.122235,-0.029584,-0.090037,-0.031687,0.063479,0.049536,0.103412,-0.02559,0.038402,-0.11763,0.048367,0.03768,0.061207,-0.092014,-0.053656,0.009958,-0.088827,-0.113735,-0.140355,-0.004122,0.077623,0.011324,0.007621,0.043553,-0.078551,-0.005154,-0.051402,-0.081624,0.088623,-0.096707,0.018319,-0.128899,-0.025472,-0.075946,0.049219,-0.082847,0.062173,-0.101433,0.055883,-0.114893,0.046093,-0.052633,-0.020821,-0.022813,0.061902,0.02059],[-0.110151,0.020292,-0.077433,0.102245,0.020537,-0.032148,-0.063771,0.043266,-0.066062,0.068082,0.077009,0.085525,0.032655,-0.109421,0.098714,-0.038778,-0.036954,-0.01343,0.100192,0.096116,0.019302,0.059644,-0.1165,0.000295,-0.110585,0.042544,-0.080256,-0.044551,0.087379,0.128262,-0.075048,-0.060577,0.02428,0.057938,-0.020359,-0.030237,-0.073306,0.053359,0.13127,-0.05171,0.067758,0.061049,0.100475,-0.005432,0.012737,0.091837,0.087814,0.123463,-0.035821,0.049461,0.096084,-0.076052,0.024832,-0.027969,0.089153,-0.047341,0.008767,0.083589,-0.114515,-0.105545,-0.055223,0.080177,0.092616,-0.076572],[0.023836,-0.066235,-0.058019,0.107802,0.060376,-0.034185,0.0184,0.02422,0.02928,-0.042785,-0.073611,0.082758,0.016797,0.052319,-0.047341,0.060546,0.090971,0.076022,0.033987,0.122985,-0.000273,0.026612,0.118766,0.121487,-0.052778,0.1126,0.046133,-0.013992,0.109143,-0.064754,0.081219,0.123868,-0.086213,-0.073762,-0.123864,-0.022495,-0.113525,-0.041865,0.037949,0.08836,0.069629,0.069385,0.051858,-0.077529,-0.099249,0.005182,0.118698,0.007038,-0.010751,-0.084842,-0.06198,-0.096358,0.100084,-0.020366,-0.110426,0.013409,0.009071,-0.015444,0.044745,0.067222,-0.117551,-0.095761,-0.006005,-0.115892],[-0.119543,-0.194628,-0.005658,0.058765,-0.042877,-0.09759,0.097546,-0.027105,-0.076611,-0.096502,0.022004,-0.157656,-0.013132,-0.032579,0.060424,-0.369511,-0.073825,0.078134,0.008658,0.355562,-0.072082,0.109721,0.013574,0.120415,-0.021901,-0.068131,0.017013,0.110789,-0.096123,-0.022291,0.098796,-0.055646,0.1527,-0.167593,0.077345,-0.367112,0.016338,0.589062,0.046785,-0.01565,-0.040896,-0.076327,0.076011,0.479828,0.144651,0.400968,0.004229,-0.063773,-0.04305,0.023056,0.084589,-0.097344,-0.106618,0.450945,-0.118416,0.038656,0.441311,-0.307475,0.183866,-0.07771,0.187251,0.092964,0.117387,0.119087],[-0.082394,-0.111797,-0.120188,0.078479,0.043789,-0.091533,0.060535,0.114052,-0.12326,0.090678,0.019172,0.011628,0.112474,0.113199,0.052669,0.098767,0.052003,0.020368,-0.109876,0.023348,-0.088931,0.038483,0.022054,0.002808,-0.085466,-0.075775,0.092392,0.060877,0.065905,-0.037247,-0.021525,-0.032035,0.085962,-0.053961,0.078733,0.086187,-0.11432,0.000763,-0.023807,-0.069103,0.053965,-0.015187,0.109439,-0.078238,0.058079,-0.106724,-0.062653,0.008527,0.098762,0.06584,-0.102636,0.013846,-0.073686,0.005416,-0.104134,-0.036672,0.085733,-0.114692,-0.119178,0.022768,0.017136,-0.022861,0.109152,-0.075261],[-0.075885,-0.093435,-0.023265,-0.031901,0.077343,-0.007019,0.039919,-0.051945,0.101399,0.105377,-0.111946,-0.032125,-0.106062,0.053103,-0.10921,-0.059101,0.124897,-0.119365,0.092226,0.01056,0.099954,-0.063436,0.082104,0.015082,0.009614,0.085317,-0.118816,-0.100681,0.12072,-0.075062,-0.090101,-0.006112,-0.040013,-0.017101,-0.083748,0.045102,-0.10756,0.010124,0.072942,0.024017,0.016609,0.018283,-0.036619,-0.023812,-0.052712,-0.084441,-0.066182,0.12357,-0.02092,0.043787,0.086444,-0.009765,-0.067247,-0.084692,-0.04605,0.044617,-0.10527,-0.015262,0.047548,0.101982,0.037616,0.024721,0.085574,0.057761],[0.042289,-0.038756,-0.100237,-0.027,-0.02267,0.00918,-0.013748,0.050536,0.083069,-0.050678,-0.118608,-0.064132,-0.05981,0.070855,-0.08063,-0.011757,-0.026492,-0.075867,0.056661,-0.052069,-0.006467,-0.087886,-0.012607,0.017761,-0.005087,-0.046706,0.037135,-0.032387,-0.0693,-0.092179,-0.026479,-0.118085,0.103752,-0.059716,-0.051802,0.011555,0.032404,-0.011787,0.085753,-0.072869,0.044798,-0.000282,-0.101684,-0.048412,0.031811,0.02388,0.090892,0.083624,-0.068178,-0.053379,-0.026505,-0.089553,-0.033749,-0.102289,0.047543,0.088445,0.009897,-0.089485,-0.094664,-0.048662,0.036357,0.003049,0.022728,0.11781],[0.058055,0.023986,-0.03193,0.053957,0.04573,-0.112513,-0.073839,0.004196,0.05623,0.058839,-0.078237,-0.13259,-0.006511,-0.01429,0.031888,-0.034376,0.113724,-0.005808,0.090657,-0.087039,0.050004,0.014895,-0.062519,0.061968,-0.123002,0.101058,-0.000252,0.012069,0.057806,0.004793,0.033975,0.075123,-0.104784,0.079438,-0.018717,-0.031076,0.018433,0.08629,-0.068794,-0.091058,0.085327,-0.058708,0.040244,-0.040088,0.028399,0.090866,-0.06644,-0.060658,0.061328,0.018132,-0.019153,-0.114157,0.105907,-0.027479,-0.014224,-0.042512,-0.027508,0.057485,-0.015712,0.106901,-0.01466,-0.017932,0.050877,-0.008492],[-0.018944,0.453246,0.143658,-0.057733,0.08704,0.081005,0.03535,0.043461,0.009759,0.020651,0.205058,0.320968,0.044499,-0.006242,0.034608,0.234974,0.306111,-0.05625,0.070837,-0.46119,-0.088136,0.089167,-0.058441,0.032889,0.070818,-0.116816,-0.04001,-0.044403,0.088719,0.072748,0.031546,0.23753,0.032456,0.323647,0.018931,0.235208,0.068984,-0.473726,-0.00534,-0.073191,-0.022751,-0.060671,0.122426,-0.358027,-0.031712,-0.233268,0.064691,-0.053684,-0.048919,0.032984,0.133075,0.134287,0.100595,-0.420483,0.088467,-0.036265,-0.25872,0.342387,-0.048405,-0.036666,-0.192858,-0.067166,0.018355,-0.019521],[0.059792,0.03413,-0.048011,0.076135,-0.040167,-0.004153,-0.047614,-0.118571,0.020155,0.036121,-0.062935,0.076681,-0.112132,-0.120497,-0.077206,-0.043201,-0.013882,-0.024156,0.057049,-0.109703,0.018406,0.002165,0.033016,0.12426,0.076931,-0.069213,-0.102432,-0.030263,-0.062703,0.043663,0.001146,0.10054,0.049101,-0.022984,0.004296,0.029936,-0.015511,0.100867,-0.097738,0.060926,-0.07968,-0.10951,-0.025662,0.060913,0.08832,0.031368,-0.010804,-0.007007,-0.050673,-0.011217,-0.008637,0.10637,0.073156,-0.100028,0.000517,-0.076884,-0.019843,-0.099346,0.032495,-0.090135,0.123403,0.0944,-0.086045,-0.117683],[0.004877,-0.039204,0.034007,-0.085102,0.051168,-0.107969,-0.065971,-0.065713,0.060486,-0.003273,-0.12528,-0.0762,-0.057847,-0.115979,0.014998,0.044542,-0.019896,-0.049127,0.006785,-0.099285,-0.076113,-0.002851,0.111047,-0.038439,0.061957,-0.049194,-0.037671,-0.118993,0.103561,0.118631,-0.000466,0.07682,0.100779,0.059264,0.064377,-0.123193,-0.119199,-0.095943,0.039098,-0.111269,-0.093549,-0.060588,-0.115211,-0.00814,0.01778,-0.067524,0.078895,-0.047456,-0.035191,0.094834,0.10446,-0.018248,-0.089735,-0.062709,0.015917,0.073274,0.074565,-0.058697,-0.1163,-0.109393,-0.042223,0.001568,-0.066757,-0.100991],[0.013173,-0.404719,-0.051396,0.040381,-0.033872,0.110407,0.048865,-0.014821,0.018794,0.046679,-0.002329,-0.206834,-0.077014,-0.084919,0.133352,-0.461814,-0.156752,0.119053,0.121408,0.528195,0.062029,0.00701,-0.025938,0.031884,-0.086366,-0.053313,0.105326,-0.029369,-0.118413,0.003028,0.186376,-0.107796,0.14526,-0.101417,-0.004559,-0.239251,0.198615,0.464205,-0.084175,-0.000658,0.06118,0.039007,0.002429,0.443781,0.115721,0.309371,-0.108922,0.020483,0.035105,0.056995,0.034917,0.018036,0.098783,0.453342,-0.131962,0.03841,0.341753,-0.265468,0.145812,-0.027322,0.254082,0.112828,0.122876,0.17129],[-0.064377,0.108647,0.107623,-0.004778,-0.100314,-0.040337,-0.033428,0.002065,-0.113331,0.023166,-0.051986,-0.032005,-0.064562,-0.026392,-0.116091,-0.066271,0.011516,0.081909,0.113593,-0.094557,0.05249,-0.070462,-0.096645,-0.005504,-0.071706,-0.107656,-0.116817,-0.083669,0.102717,0.069714,-0.049481,-0.083665,-0.096155,-0.073815,-0.051437,0.075074,0.040907,-0.048172,0.086054,-0.077654,-0.101836,0.027281,-0.068925,0.03556,0.105904,-0.059113,-0.087226,0.04705,-0.112893,0.111522,-0.059032,0.060432,-0.099396,-0.084609,0.013769,0.044426,0.096924,0.104542,-0.007189,-0.016071,0.020663,-0.029036,0.004255,-0.118381],[-0.102613,-0.25578,-0.039182,0.250424,0.013718,0.030448,0.11361,-0.069524,-0.030814,0.021848,0.018308,-0.290022,0.044427,-0.073716,0.149509,-0.256173,-0.149819,0.180021,-0.006733,0.571274,0.057962,0.021021,-0.06619,-0.06788,0.099569,0.089928,0.185646,-0.097465,0.097349,-0.106672,0.197178,0.027651,0.127848,-0.175014,0.117581,-0.35993,0.174894,0.399491,-0.030295,-0.080839,-0.060809,0.053077,-0.089566,0.399953,0.253513,0.463991,-0.05864,-0.08812,-0.033117,-0.071123,0.109914,-0.045393,-0.015963,0.351648,-0.201223,0.07648,0.455651,-0.179884,0.103743,0.120061,0.152912,-0.04825,0.071843,0.027764],[0.065267,0.033735,0.067587,-0.028807,0.103387,-0.050773,-0.057569,-0.046162,-0.125253,-0.082055,-0.137243,-0.02799,0.001178,-0.032443,-0.106794,0.109563,-0.064508,0.035799,0.087051,-0.085272,-0.010502,0.072246,0.120231,-0.01577,0.090578,-0.098108,-0.104186,0.102792,-0.011835,0.102211,-0.014008,-0.073765,0.095346,0.087741,0.011601,-0.091853,-0.028689,-0.072565,0.091085,-0.018017,0.026315,0.075808,0.041405,-0.096776,0.081993,0.055998,-0.099797,0.094513,0.035463,-0.047612,-0.113084,-0.044323,-0.11177,0.061139,0.069568,-0.035987,0.095768,-0.069718,-0.002568,-0.087112,-0.027058,0.050529,0.031216,-0.027448],[-0.057028,0.072006,0.062971,0.000346,-0.057484,0.026503,0.000334,0.1142,0.018524,0.009641,-0.011713,0.04609,-0.001544,0.107143,0.043327,-0.088448,-0.008324,-0.1255,-0.088433,0.021785,0.02809,-0.010939,0.117919,-0.067151,-0.052386,-0.020018,-0.019413,-0.010588,0.112549,-0.074628,-0.082206,-0.010966,0.074104,0.007438,0.067342,0.004677,0.087058,0.065979,0.089446,-0.037489,-0.110317,-0.059296,0.042584,0.068998,-0.069871,0.082724,-0.000737,0.000497,0.004873,-0.03016,0.095626,-0.013841,0.085026,-0.11891,-0.06497,0.014055,0.079602,0.036987,0.003947,-0.123499,-0.019236,-0.082513,-0.123786,-0.003395],[-0.079088,0.113455,-0.067943,0.040284,0.07337,-0.097155,0.063973,-0.016737,0.06477,0.120967,-0.053271,-0.054138,0.099319,0.0139,-0.012467,0.094834,-0.060393,-0.006172,0.085859,0.048851,-0.080852,0.03249,-0.095305,-0.067884,0.080376,-0.033314,-0.06367,0.00886,0.030546,-0.077702,-0.084295,-0.121059,0.032298,-0.080654,0.009526,-0.027957,-0.081732,-0.039887,-0.096086,-0.066167,-0.003896,-0.106864,-0.109629,0.093633,0.011762,-0.055282,-0.004156,0.092696,-0.104283,-0.066273,-0.090393,-0.009088,-0.004302,-0.097413,0.08676,-0.09599,0.116704,-0.086046,-0.017131,0.023373,-0.05556,0.114955,-0.086179,-0.006929],[-0.085778,0.031444,0.090777,0.100157,0.014839,-0.062581,0.121481,0.009329,0.077424,-0.058603,-0.07471,-0.116377,0.115016,0.020736,-0.100721,-0.00167,-0.072763,-0.010017,0.049682,-0.058011,0.026938,-0.078923,0.023086,-0.120692,0.019919,0.12419,0.100321,0.045598,0.091979,0.112196,0.018499,0.030487,0.000185,0.099833,0.10738,-0.058388,-0.021244,-0.072182,0.039812,-0.137303,0.056609,-0.034306,0.045332,0.026352,-0.074627,0.0531,0.037392,-0.106255,0.124719,0.088983,0.062348,-0.029003,0.035365,-0.078631,-0.061954,0.050196,0.044048,0.035033,-0.135875,0.103585,-0.06441,0.108177,0.087043,0.030725],[0.124536,0.071778,0.073311,-0.042447,0.115936,0.032762,0.073854,-0.028263,0.090528,0.110888,-0.095781,0.102476,-0.082611,-0.086059,-0.104461,0.03612,-0.093853,-0.047054,-0.062836,0.033408,-0.12272,-0.057305,0.000914,0.011225,-0.056453,0.044783,-0.082469,-0.105861,-0.017771,-0.067581,0.078792,-0.08544,-0.010494,0.051919,-0.109467,0.096765,-0.056797,-0.034015,-0.076464,-0.04658,-0.048199,-0.111235,0.042713,-0.0004,0.122279,0.084335,0.108742,0.036778,0.065682,0.117048,0.10263,-0.09605,-0.028029,-0.120558,0.004729,-0.044149,0.10849,0.019763,0.001376,-0.090419,-0.098091,0.019678,-0.06211,-0.057407],[0.081674,-0.349681,-0.036002,0.205168,0.048837,-0.071026,0.037856,0.063017,-0.115753,0.021478,0.001349,-0.119853,0.11985,-0.082622,0.165513,-0.390438,-0.22372,0.220991,-0.057334,0.4054,0.055292,-0.104332,-0.100173,0.042558,0.108991,-0.013227,0.165275,0.043925,0.035663,-0.159698,0.197726,-0.015372,0.101973,-0.020117,-0.107403,-0.220244,0.007088,0.406813,0.050685,0.069642,0.017153,-0.096744,-0.078229,0.41855,0.09715,0.19452,0.071317,0.015723,-0.088819,0.031009,0.073397,-0.071254,0.080826,0.309095,-0.081474,0.127538,0.391083,-0.107336,0.084452,0.023467,0.137891,0.030531,0.058097,0.045068],[-0.050629,-0.097525,-0.134401,-0.118462,-0.078464,0.119486,0.025014,-0.113078,-0.063896,0.021654,-0.05307,-0.053091,-0.046939,-0.03053,-0.004914,0.007402,0.062407,0.070578,0.086095,-0.003976,-0.055815,0.000427,-0.082777,0.05114,-0.015081,-0.040035,-0.12212,0.06024,0.069772,0.094103,-0.059297,0.018355,-0.012728,-0.099377,-0.078144,0.043214,-0.089387,0.091023,0.034205,0.024447,0.059152,0.061177,0.05391,0.053807,-0.065714,-0.083693,-0.041802,0.069396,0.087478,0.075086,-0.056727,-0.030417,-0.085853,0.077075,-0.090434,-0.051436,0.105064,0.009631,-0.062023,-0.084171,-0.101556,0.100878,-0.126077,0.088559],[0.093992,-0.364151,0.047376,0.276626,0.055122,0.118189,0.100977,-0.08197,0.062836,0.062562,-0.092891,-0.134666,-0.064927,-0.074474,0.137014,-0.312489,-0.149986,0.132704,0.070877,0.611646,-0.036752,-0.084222,0.00442,-0.108601,-0.101507,-0.04164,0.204785,-0.095764,-0.019948,-0.176064,0.027257,-0.110312,0.132801,-0.146481,0.091392,-0.274605,0.199233,0.597544,0.02194,0.116047,-0.084291,0.063692,0.059539,0.472167,0.168077,0.320368,-0.139366,-0.000138,0.022382,-0.037126,0.078524,-0.076145,-0.047031,0.540982,-0.228411,0.028427,0.485643,-0.100976,0.219105,-0.113863,0.144797,-0.043957,0.116115,0.160645],[-0.036475,-0.097054,-0.110106,0.068963,0.006032,0.123458,0.025563,-0.11649,0.030926,0.114381,0.06726,0.027523,-0.093913,-0.074954,0.075294,-0.083582,0.028517,-0.025964,0.041885,0.012797,-0.095209,-0.049826,0.108175,0.014714,0.063382,-0.063063,0.089174,-0.026758,-0.042133,0.015374,-0.054174,-0.060578,-0.027561,-0.017135,-0.071094,0.03521,-0.130962,0.071013,0.115933,0.010256,-0.029207,-0.114488,0.0587,0.093848,0.096685,0.001751,0.030939,0.119776,0.018657,-0.066351,-0.128676,0.044191,0.048693,0.104596,-0.063638,0.05369,-0.048279,-0.041027,0.063031,-0.114585,0.08233,0.058137,-0.083841,0.053918],[-0.031442,0.01125,-0.033457,-0.122389,-0.012946,0.06099,-0.014543,-0.061552,0.003961,0.022811,-0.034877,-0.096936,-0.067018,-0.020379,0.045018,0.111159,0.00232,0.044755,0.071921,-0.054506,-0.041477,0.082913,0.089499,0.02962,-0.096598,0.070948,-0.103312,0.062478,0.014814,0.040377,-0.121843,-0.043947,0.053087,0.096211,-0.035786,0.111469,-0.027895,-0.075393,-0.05413,0.007778,-0.022217,0.0605,-0.069178,-0.035559,-0.123877,0.10203,-0.02352,-0.098539,-0.006032,-0.000228,0.034716,-0.01372,0.078633,-0.043128,-0.037414,-0.029684,0.022316,0.100153,-0.005752,0.096179,0.098193,-0.065081,-0.01074,-0.059007],[0.051997,-0.33592,0.064106,0.136177,-0.082058,-0.084037,-0.122091,-0.069923,0.029619,0.005771,0.068976,-0.234532,-0.003653,-0.112081,0.124029,-0.300824,-0.244387,0.26662,-0.036056,0.545105,-0.032422,0.070914,0.12146,-0.045509,-0.030386,0.065566,-0.007231,0.073991,-0.078514,0.043617,0.002234,-0.119091,0.190131,-0.160586,0.107144,-0.16524,0.191321,0.346336,0.010368,-0.018789,0.019548,-0.094381,0.051257,0.456727,0.087974,0.233062,0.00726,-0.045238,0.092235,-0.012073,0.070302,-0.028067,0.000367,0.373641,-0.252471,0.087387,0.263767,-0.103987,0.087027,0.078309,0.228728,-0.076451,0.195682,0.040786],[-0.101496,-0.267294,0.095922,0.245768,-0.11899,0.11287,0.094763,0.12297,0.062488,-0.061527,0.06558,-0.031887,-0.047796,-0.020433,0.222399,-0.245802,-0.055713,0.261406,-0.061508,0.425888,-0.061762,0.064967,0.041313,-0.096557,-0.015701,-0.101932,-0.016098,0.113953,-0.062878,-0.030754,0.062814,-0.103563,0.100474,-0.021272,-0.017292,-0.172564,0.153507,0.56697,-0.104374,-0.037976,-0.106419,-0.026549,-0.02589,0.506201,0.264465,0.423159,-0.148664,-0.078393,0.094388,-0.022843,0.063068,-0.076488,0.002006,0.460433,-0.227405,0.090382,0.41927,-0.264738,0.083738,-0.029388,0.14016,-0.045852,0.219065,-0.083778],[-0.07065,-0.075872,0.033798,0.017738,-0.03562,0.106682,-0.107907,0.044056,-0.068781,-0.028464,-0.120375,-0.093313,-0.106056,0.054534,-0.046938,0.065388,-0.067744,-0.030971,0.015131,0.104741,-0.033689,0.072465,0.034484,0.076025,0.078964,0.050727,-0.037693,-0.035083,0.048663,0.06813,-0.006672,0.062659,-0.075202,0.070457,-0.015339,-0.086021,-0.060736,-0.095462,0.025215,-0.074133,-0.035795,-0.007832,-0.07627,0.00321,-0.015864,0.039593,0.090301,-0.075459,0.068343,-0.002648,-0.071444,-0.056689,0.031817,0.026027,-0.004038,-0.062231,0.063037,0.018546,-0.121516,-0.022091,-0.033914,-0.053339,-0.069337,-0.101408],[0.123113,-0.114177,0.110192,-0.104268,-0.030327,-0.051208,-0.066906,0.044442,0.072449,-0.082113,-0.064224,0.063803,-0.01511,0.030444,0.059351,-0.046204,-0.075377,0.040007,-0.045774,-0.083205,-0.063052,-0.058121,0.124465,0.02404,0.053834,0.016791,-0.090274,0.090205,-0.019431,-0.032366,0.095864,-0.063676,0.019377,-0.10033,0.064053,0.049651,-0.108793,0.063762,0.013756,-0.070551,0.106579,0.053684,0.043927,-0.052434,-0.06854,-0.067259,0.040957,0.033673,-0.074812,0.107739,0.066822,-0.053731,0.058667,-0.052987,0.033223,0.104042,-0.110566,-0.068156,-0.01307,0.018641,-0.102797,-0.082238,-0.017978,-0.024028],[0.032966,0.015883,0.016236,-0.001194,0.014367,-0.007215,0.04489,0.085312,-0.06794,-0.064756,0.042823,-0.096397,0.081232,0.057747,0.012182,-0.050795,-0.0095,-0.108667,-0.11246,0.117713,-0.112116,-0.103719,-0.054561,0.00702,0.028629,-0.061598,-0.020877,-0.027914,0.104591,0.102489,0.040901,-0.007168,0.084413,-0.10654,0.052227,-0.072657,0.087873,-0.116675,0.046444,-0.112979,0.072956,0.022856,0.107255,-0.097256,0.074446,-0.089426,-0.07792,0.047545,-0.02104,-0.111778,-0.117764,-0.043153,0.044108,0.103789,0.07931,0.002049,-0.08268,-0.124728,0.101137,-0.069693,-0.02799,-0.100864,-0.095883,0.014927],[-0.024897,0.006675,-0.011012,-0.003685,-0.024768,-0.004834,0.054333,0.091315,0.105654,-0.101983,-0.115342,-0.028448,-0.009536,0.068992,0.107527,0.0321,-0.082783,-0.024152,0.080841,0.046119,-0.088402,0.007296,-0.121541,-0.05037,0.087425,-0.054223,0.066398,-0.101959,0.110513,0.049667,0.070702,0.024078,-0.001249,-0.071698,-0.068974,-0.09112,0.09325,-0.053005,0.003045,-0.127558,0.033548,-0.042611,-0.099979,0.00569,-0.125141,-0.022398,-0.111048,0.079025,-0.099271,0.026419,0.051793,-0.109597,0.086923,0.091898,-0.07062,0.010467,0.029814,0.093434,0.087601,-0.104851,-0.11198,-0.110527,-0.065475,-0.035313],[-0.04485,0.082365,-0.086147,-0.099766,-0.097715,-0.073782,0.122433,0.015785,-0.021886,-0.036735,-0.095741,-0.04241,0.065853,0.084481,0.09016,0.008899,-0.06815,-0.073796,0.121482,-0.112825,0.029593,-0.011802,0.116059,0.07322,-0.03158,-0.10372,0.01642,-0.08743,-0.013183,0.031298,0.061041,-0.033807,-0.084379,-0.106459,-0.1184,0.015679,-0.07608,0.004533,-0.059219,-0.084591,0.084287,0.07074,0.087768,0.119907,-0.090442,-0.066539,-0.094106,0.083935,0.073651,0.10133,-0.087464,-0.067036,0.12186,-0.09926,-0.083251,0.046019,-0.109269,-0.035342,0.053113,0.102404,-0.014184,-0.110618,0.070761,0.124617],[-0.092797,-0.032364,-0.108062,-0.076054,0.042066,0.058398,0.051689,-0.117736,-0.020437,0.059256,-0.03285,-0.061464,-0.064569,0.118522,-0.112109,-0.086596,0.09952,-0.088098,0.077685,-0.068905,-0.01691,-0.060396,0.103277,0.086658,0.006006,0.002997,-0.068012,-0.066815,-0.047281,0.019833,-0.017759,0.063102,0.00372,-0.018892,-0.077679,0.026146,-0.131065,0.029205,0.054983,0.002916,0.08287,0.030001,-0.034522,-0.097,-0.130881,0.06184,0.048925,-0.095347,0.033466,-0.033837,0.086738,-0.065139,0.117462,0.088414,0.079653,0.094225,0.035876,0.019949,-0.115607,-0.028537,-0.031015,0.060651,-0.062925,0.039492],[0.090877,0.049655,0.033821,-0.047524,0.059878,-0.042866,0.108282,-0.003208,-0.025652,-0.110052,0.084187,-0.036825,0.093101,-0.081776,-0.12469,-0.017437,-0.132959,-0.008395,0.001684,-0.047666,0.083393,0.080983,-0.111239,-0.10014,0.073128,-0.07592,-0.004149,-0.033291,0.022353,-0.088487,-0.032356,-0.066776,-0.08765,-0.081407,0.027921,0.06711,-0.034731,-0.018389,0.103134,0.069504,-0.018146,-0.102356,0.029334,0.019123,-0.119354,-0.131751,-0.018969,0.122062,-0.111806,-0.094505,-0.070912,-0.141954,-0.067254,0.085639,0.066217,-0.091961,-0.017028,-0.12928,0.020662,-0.085377,-0.084346,-0.057939,-0.013465,0.05298],[-0.046312,0.017085,0.082489,-0.02455,0.012907,0.009282,-0.001597,0.075046,0.057316,-0.066946,0.101088,0.058695,-0.019559,0.108829,-0.006631,0.072538,-0.1251,0.094866,0.117836,-0.089897,-0.106755,-0.036381,-0.077835,0.033398,0.055642,-0.015927,0.071565,0.004737,-0.036739,-0.119872,0.022241,-0.131286,-0.017501,0.004896,-0.070006,0.029145,0.007142,0.075485,0.078181,-0.118712,-0.092748,-0.045878,-0.089925,0.027508,-0.09528,-0.108808,0.019363,0.07544,-0.03634,-0.143181,0.000685,0.046304,0.106117,0.000513,0.070129,-0.111767,0.106832,-0.097756,-0.103245,0.089709,-0.041188,0.077142,-0.10428,0.077641],[0.112544,-0.234218,0.106371,0.004144,-0.027602,0.038047,0.070636,-0.066745,0.076498,-0.042959,-0.105195,-0.078327,-0.099563,-0.114725,0.131229,-0.30939,-0.090555,0.103937,-0.088785,0.28772,0.109048,-0.108366,0.044488,0.101523,0.095497,-0.078813,0.028089,-0.099942,0.078409,-0.194873,-0.05453,-0.161212,0.168983,-0.032988,0.083756,-0.139472,-0.008199,0.334034,-0.067095,0.043351,0.038419,0.025938,-0.096165,0.413064,0.045914,0.257503,-0.085804,0.006213,-0.109602,0.067062,-0.042616,0.015223,0.104588,0.423367,-0.060404,0.079385,0.387755,-0.148164,0.176026,-0.054334,0.021181,0.059688,0.099401,0.009663],[-0.105439,0.033302,0.073426,-0.021975,0.028718,0.055648,-0.123447,-0.020566,-0.046371,-0.071433,0.068858,0.116393,0.019945,0.077798,-0.100278,0.022022,-0.016166,-0.084638,0.01809,0.039791,-0.006037,0.05308,0.060014,0.11338,0.007246,0.004454,-0.009332,0.01725,-0.081052,-0.022929,-0.105704,-0.095222,-0.114017,0.085157,-0.071837,-0.017631,0.00582,0.110402,0.064268,-0.09656,0.114717,-0.118398,0.016252,0.10667,0.100863,-0.028972,-0.090963,0.054888,0.096358,-0.066637,-0.027323,-0.083562,0.047736,0.026606,0.061962,-0.042887,-0.120664,-0.060184,-0.105303,-0.030114,0.037884,-0.103992,-0.013378,-0.129841],[-0.094585,-0.401052,-0.021228,0.072623,0.019241,0.076413,0.094253,0.039385,-0.006829,-0.023011,0.048965,-0.214356,0.090351,-0.120352,0.044917,-0.339274,-0.206772,0.18731,0.11164,0.512464,0.109893,-0.052946,-0.048232,-0.015871,-0.025175,-0.054984,0.099304,0.112927,-0.06852,-0.006302,0.139812,-0.004195,0.132716,-0.163878,0.051589,-0.33003,6e-06,0.609701,0.112586,-0.072667,0.096109,0.02592,0.032041,0.611437,0.155475,0.343317,0.005727,-0.032289,-0.030008,-0.10037,0.153765,0.039954,-0.003336,0.43431,-0.160302,-0.0653,0.40049,-0.294091,0.128615,-0.023454,0.081287,0.115611,0.126744,0.095943],[-0.076278,0.407984,0.105736,-0.020096,-0.036885,-0.024547,-0.101486,0.075972,0.066353,0.059175,0.197026,0.341549,0.117826,0.040936,-0.052782,0.407728,0.205506,-0.078998,0.038556,-0.512347,-0.031871,-0.077124,-0.0813,0.086868,0.098336,-0.017232,-0.005929,-0.029276,0.026502,0.141358,-0.082079,0.137275,0.108776,0.243733,-0.068357,0.331275,-0.121893,-0.458904,0.103112,0.090104,0.030803,-0.117746,-0.023511,-0.414015,-0.245481,-0.44156,0.259278,0.035897,0.058434,0.006666,0.138615,0.106571,0.045989,-0.337242,0.140823,0.044562,-0.499635,0.392379,-0.035231,0.013909,-0.132162,0.047129,-0.087857,0.078306],[0.104973,-0.093825,-0.035666,0.029196,0.021697,0.001719,0.10754,-0.032483,0.032244,0.066245,-0.024236,0.081679,0.081637,0.055662,-0.030496,0.108576,-0.072228,0.038633,0.025099,0.088228,-0.102458,0.021792,-0.071986,0.066254,0.042924,-0.097236,-0.007826,0.034967,0.053249,0.111205,0.056136,0.023839,0.066679,-0.118281,0.083341,-0.014697,0.070745,0.035795,-0.006592,0.087989,-0.07287,0.03525,0.054797,-0.044485,0.045283,-0.123644,-0.063134,0.060776,0.064427,-0.114737,0.043259,0.011754,0.122018,-0.121923,-0.029792,-0.070792,-0.07606,-0.020416,-0.114884,0.097932,-0.044225,0.043799,-0.073554,0.000674],[-0.088554,0.10061,0.0904,0.08346,-0.043759,0.077798,-0.104438,0.057355,-0.025807,-0.103584,-0.117769,-0.116974,0.023424,-0.045211,-0.050037,0.113123,-0.056581,0.02667,-0.022005,0.075385,0.042428,0.079157,0.03264,-0.027396,0.110479,-0.008911,-0.089152,0.038899,-0.015168,-0.092704,0.000139,-0.039367,-0.064883,-0.061718,-0.053195,-0.05062,-0.00295,0.11249,-0.073267,-0.074361,-0.083793,-0.004743,0.008764,-0.079589,0.057096,-0.112108,0.100136,0.023524,-0.012598,-0.063086,0.037767,0.075184,-0.073291,-0.031332,0.07519,-0.023426,-0.092043,-0.056927,-0.012259,-0.023336,-0.085662,-0.078312,0.01888,0.070808],[0.107711,-0.30469,0.07281,0.03176,0.066608,0.119444,0.065093,-0.049423,0.096472,-0.119137,-0.041938,-0.149828,-0.124683,-0.071309,0.043344,-0.329922,-0.156098,0.216267,-0.025359,0.545039,0.002556,0.103618,0.111221,-0.106006,-0.083946,0.075291,0.224603,-0.106689,0.001829,-0.112649,0.197469,0.040338,0.188693,-0.036104,-0.011725,-0.133926,0.01785,0.474181,-0.023847,-0.069058,-0.064228,0.030307,-0.011153,0.390761,0.141771,0.382409,-0.152143,0.075492,-0.106273,-0.044475,-0.065852,-0.124375,0.00223,0.536641,-0.043979,0.053726,0.450146,-0.249134,0.201942,0.076271,0.012327,-0.095791,0.144158,0.049753],[-0.078607,-0.484275,0.106277,0.16378,-0.000277,-0.120839,0.109674,-0.082632,0.031913,-0.015125,-0.0454,-0.165292,-0.033299,-0.035068,0.221662,-0.450173,-0.110405,0.154712,-0.03923,0.589365,0.017663,-0.116377,0.120645,-0.062025,0.108061,-0.039231,0.225434,0.036875,-0.006038,-0.087274,0.095376,-0.176735,0.175014,-0.077925,-0.01566,-0.228566,0.091421,0.471172,-0.05923,0.092867,-0.055013,0.078951,-0.121424,0.531699,0.076506,0.463031,0.017779,0.049189,-0.042978,-0.168856,-0.047456,-0.100154,0.146028,0.383857,-0.118213,0.109145,0.428378,-0.354381,0.133703,-0.0371,0.197094,-0.011726,0.103937,0.138899],[0.02374,-0.264933,-0.006655,0.230462,0.017973,-0.025109,0.024089,-0.098393,-0.011018,0.055499,-0.136584,-0.221823,0.078315,0.002835,0.12676,-0.322851,-0.19479,0.283368,-0.009734,0.423404,0.056742,-0.104043,-0.015661,0.012599,-0.038793,0.068032,0.008643,-0.036037,-0.052537,0.028943,0.147382,-0.163942,0.159829,-0.114806,0.114428,-0.216339,0.017948,0.614249,-0.012663,0.001831,0.027491,0.124189,0.037716,0.379976,0.127734,0.499641,-0.099579,-0.060137,-0.099636,-0.104058,-0.029754,0.028129,0.065854,0.556438,-0.063157,0.010646,0.430162,-0.115416,0.040625,0.063074,0.046833,0.096527,0.055919,0.071868],[-0.00133,0.057993,0.019443,-0.090674,0.050636,0.073737,-0.065096,-0.081088,-0.085117,-0.060819,-0.015759,0.009346,-0.000882,-0.033061,0.07757,0.006606,-0.072582,-0.033081,-0.073492,-0.044098,-0.117913,0.021841,-0.096855,0.048346,0.08563,-0.092991,-0.065966,-0.098767,0.033359,0.024187,-0.064518,0.07551,0.051868,-0.112942,-0.006799,-0.053811,-0.021674,0.069601,-0.013445,-0.086814,0.087929,-0.114256,-0.042929,0.048164,0.110486,0.121318,-0.029365,0.041712,-0.109779,-0.024323,-0.038882,0.035484,-0.0819,0.027006,0.064579,0.097418,-0.021136,0.114201,-0.118101,-0.035422,0.047389,0.032053,0.058867,-0.082947],[0.076967,-0.117316,-0.08571,-0.008501,-0.121438,-0.118816,-0.110967,0.100499,0.027419,-0.039884,-0.005137,-0.108952,-0.118056,-0.087172,-0.12093,0.082239,-0.043741,-0.033743,-0.107643,0.020703,-0.018754,-0.085098,0.080145,0.105364,-0.089097,0.070823,-0.020297,-0.00118,0.053206,-0.02279,0.106205,0.076908,-0.081141,-0.07607,-0.12385,0.040021,-0.094023,-0.104772,-0.080121,-0.123584,-0.10178,0.111496,0.069823,0.110753,-0.060635,-0.051269,-0.043858,0.002441,-0.089721,0.018325,-0.080112,0.019753,0.1145,0.021112,0.091181,-0.089026,-0.01764,-0.077185,-0.013868,-0.049725,-0.070974,-0.120743,-0.046349,0.01674]],"b":[-0.016267,-0.116418,0.10096,0.079019,-0.074597,-0.01419,0.171367,-0.145571,-0.11045,0.069358,-0.002381,0.038116,-0.072905,0.01421,0.127593,-0.036074,-0.040376,-0.13661,-0.025294,0.058367,-0.109334,-0.009656,0.078041,-0.035677,-0.046184,-0.037704,-0.057381,0.081168,-0.12035,0.04474,0.004545,-0.015915,0.002565,0.046201,-0.098477,-0.113748,-0.106153,-0.091699,-0.060236,0.079496,-0.07119,-0.083421,-0.1019,-0.053479,0.001694,-0.076221,-0.004684,0.032339,-0.031315,0.053932,0.007381,0.090787,-0.023615,0.098065,0.086018,0.06408,0.169743,-0.083713,-0.099606,0.06374,0.033586,0.127735,-0.016275,-0.022979]},{"W":[[0.259234,0.004037,0.298044,-0.078966,0.189839,0.027869,-0.227622,-0.086396,-0.03499,0.09078,0.209427,0.226386,-0.025666,0.069683,-0.242205,-0.064314,-0.093938,0.078547,0.039604,-0.062993,0.123374,0.035587,0.19591,-0.052669,0.086542,-0.088174,0.100724,-0.306173,0.053092,-0.039181,0.383073,-0.104834,0.224433,-0.015236,-0.0581,-0.061399,-0.024694,0.012961,0.257423,-0.002808,0.439298,-0.054281,-0.064352,0.187128,0.211241,0.039704,0.109493,0.049903,-0.095289,-0.042707,-0.035721,-0.089458,0.049615,0.2225,0.054539,0.216803,-0.288342,-0.058537,-0.004619,0.328243,0.215466,0.305883,-0.091715,-0.034183],[-0.166303,-0.094387,-0.146729,-0.092133,-0.281915,0.064519,0.411547,-0.032961,-0.089343,-0.102634,-0.214119,-0.201802,0.082689,-0.237589,0.232108,0.017801,-0.038019,0.085292,0.063556,-0.021357,-0.093522,-0.036791,-0.109087,0.108309,-0.042182,-0.051948,-0.131739,0.315076,0.122003,0.08002,-0.371515,0.089547,-0.286701,0.046849,0.056443,-0.101912,0.020552,0.049903,-0.243843,0.097835,-0.219188,0.099268,-0.001128,-0.260528,-0.30218,0.044181,-0.018828,0.092248,0.095381,0.009646,-0.091447,0.025249,0.100895,-0.144783,-0.057876,-0.248519,0.296735,-0.092745,0.057487,-0.165183,-0.327523,-0.33219,-0.059311,0.097712]],"b":[0.046486,0.06318]}],"qtable":[[-20.9155,-22.6069],[-22.1679,-21.6341],[-25.1586,-23.6379],[-23.4104,-22.2083],[-27.3672,-26.4956],[-29.8843,-23.4908],[-31.0484,-28.5833],[-30.4164,-25.4469],[-34.2947,-31.928],[-32.2384,-32.5647],[-37.5311,-35.435],[-30.2134,-30.0234],[-38.5221,-38.0128],[-25.9347,-27.0707],[-37.0175,-35.9837],[-19.8332,-18.259],[-28.8548,-29.4746],[-11.676,-10.2861],[-21.8472,-22.041],[-5.0008,-2.6511],[-15.0888,-15.1261],[-1.6904,0.0],[-6.612,-6.0835],[0.0,-1.1386],[-2.388,-2.5735],[0.0,0.0],[-1.4,-1.5],[0.0,-1.3],[0.0,-1.5],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-22.1437,-25.7576],[-24.8196,-24.7743],[-25.6418,-28.4266],[-27.4166,-25.1423],[-28.3067,-30.4138],[-29.4499,-27.6924],[-30.2171,-34.5506],[-35.6642,-32.1759],[-37.2098,-37.221],[-36.8645,-33.7656],[-40.4957,-37.714],[-38.1497,-38.3197],[-39.2575,-39.867],[-34.9739,-34.0516],[-29.6356,-29.8996],[-22.8061,-22.0748],[-16.8132,-16.9868],[-13.1967,-12.5286],[-11.6238,-10.8294],[-4.7307,-4.6984],[-5.2737,-4.758],[-3.406,-3.2465],[0.0,-1.517],[0.0,0.0],[0.0,-1.3],[-1.5,-1.2],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-23.1604,-29.1515],[-26.1711,-27.386],[-26.1847,-31.0401],[-29.5954,-29.9861],[-29.5397,-34.7351],[-33.7903,-31.3434],[-37.0396,-36.3267],[-37.1574,-36.1496],[-40.5184,-39.1047],[-38.9717,-38.8189],[-39.1266,-39.5602],[-38.2662,-37.7115],[-32.1271,-33.2726],[-26.1648,-27.1905],[-15.0481,-14.5301],[-18.0338,-16.8727],[-7.8164,-8.7086],[-6.7729,-6.9084],[-4.8073,-4.7719],[-4.9993,-3.3796],[-2.289,-2.66],[-1.5943,-2.4938],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-24.7958,-33.7649],[-26.6218,-30.6626],[-31.167,-33.3525],[-31.6854,-33.567],[-34.2767,-39.2881],[-38.6594,-36.6012],[-39.9664,-40.3606],[-40.548,-40.5401],[-40.5705,-40.6731],[-37.4453,-37.4945],[-29.8119,-28.3836],[-26.3788,-26.0144],[-12.6579,-15.1871],[-11.4068,-13.5118],[-3.5426,-2.3118],[-5.5463,-7.1092],[-3.5172,-3.3921],[-3.7492,-4.0145],[0.0,0.0],[-1.7074,-1.1],[0.0,0.0],[-1.497,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-27.0627,-35.1143],[-29.1476,-33.8916],[-32.9859,-37.3522],[-35.4972,-36.6884],[-36.753,-39.1714],[-40.9588,-35.4495],[-39.1084,-39.9617],[-40.3241,-40.0523],[-33.8642,-33.4352],[-32.9805,-32.2797],[-15.71,-16.7932],[-10.9114,-13.1164],[-5.5145,-7.2947],[-6.9897,-5.9255],[-3.3713,-2.38],[-1.4,-2.4283],[-1.1,-1.4],[-1.4087,-1.4821],[0.0,0.0],[-1.3,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-31.7672,-36.5882],[-33.1988,-36.0664],[-36.1173,-38.1959],[-39.8014,-38.2333],[-37.9475,-38.6472],[-41.5675,-41.6329],[-30.2331,-31.7228],[-33.9627,-31.8935],[-16.9475,-17.1908],[-15.2033,-15.178],[-8.5437,-8.8431],[-6.5448,-5.5508],[-4.1396,-4.6259],[-1.4,-2.756],[-1.2,-1.4163],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-35.7196,-38.2945],[-38.2946,-38.6458],[-38.9323,-39.6663],[-40.4554,-40.7714],[-35.9497,-37.1396],[-36.0985,-36.0863],[-20.5069,-20.3813],[-21.3623,-22.3631],[-11.3948,-9.6422],[-9.1232,-9.5563],[-1.1,-3.6447],[-1.7086,-2.4985],[0.0,-1.3],[-1.5,0.0],[0.0,-1.6],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-37.8835,-38.0647],[-40.4318,-40.53],[-36.9611,-37.069],[-40.1565,-40.0465],[-27.4792,-30.4749],[-25.3357,-25.5566],[-7.1856,-9.2743],[-11.928,-12.5398],[-7.2258,-7.734],[-6.4508,-6.0276],[-3.8406,-3.3683],[0.0,0.0],[0.0,0.0],[0.0,-1.2],[0.0,0.0],[0.0,-1.3],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-34.5813,-34.4665],[-40.1441,-40.3846],[-33.7918,-34.2733],[-31.9546,-33.1327],[-24.2426,-24.2025],[-15.9355,-14.8248],[-9.2894,-11.1222],[-4.1699,-4.2229],[-3.189,-4.734],[0.0,-1.4],[-1.2,-1.3],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-29.6746,-30.292],[-37.5438,-37.3754],[-24.602,-25.3239],[-28.2925,-26.7521],[-17.7629,-16.6592],[-10.879,-10.7895],[-6.5138,-7.0762],[-2.9825,-2.6516],[-3.6101,-1.5],[-1.6,0.0],[-1.3,-1.5184],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-26.1108,-25.7368],[-32.254,-32.0577],[-24.487,-25.1582],[-16.6376,-19.3937],[-13.9665,-13.3787],[-5.568,-6.8281],[-2.5315,-1.6],[-1.7925,0.0],[-2.7184,-1.7],[0.0,-1.5],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-19.2894,-17.8499],[-29.0289,-29.6368],[-18.2692,-18.9909],[-8.5723,-10.8268],[-7.1431,-7.7493],[-1.727,-1.7113],[-5.5675,-4.9225],[-1.8861,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-15.7416,-19.8422],[-24.9065,-24.9472],[-12.6543,-13.9246],[-9.831,-11.435],[-2.6691,-2.2915],[-1.5,0.0],[-4.2865,-4.6996],[-2.0268,-1.4],[0.0,-1.9],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-8.4387,-13.8544],[-21.7971,-21.6483],[-6.6007,-8.425],[-5.1866,-3.8507],[-4.1865,-4.8207],[0.0,0.0],[-4.3565,-3.573],[0.0,0.0],[0.0,0.0],[0.0,-1.6],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-6.7043,-14.6457],[-15.9046,-16.7851],[-7.923,-5.3632],[0.0,0.0],[-4.6669,-3.9522],[-1.9388,-4.1206],[-1.6,-2.0],[0.0,0.0],[0.0,-2.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-6.2737,-6.9125],[-16.232,-18.4494],[-5.822,-12.5829],[-3.601,-4.3821],[-7.1951,-1.9],[0.0,0.0],[-1.7,-2.2744],[0.0,-1.8],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-7.4637,-6.886],[-15.7117,-16.4273],[-4.6938,-5.3175],[-5.8146,-7.1113],[-1.7,-7.4074],[-5.4556,0.0],[0.0,-2.1],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-1.9437,-6.8612],[-10.7171,-9.0719],[-1.9437,-2.171],[-2.1,-1.8],[-1.953,0.0],[-2.153,-1.8],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,-2.3339],[-9.9787,-14.8465],[-1.953,-6.193],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,-2.3],[-7.2598,-1.9],[-1.9,0.0],[-2.1,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[-11.5578,-12.2292],[-20.2734,-24.3562],[-2.8,-10.744],[0.0,-3.8307],[-5.22,-2.9],[0.0,0.0],[-2.8,0.0],[0.0,0.0],[-7.417,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0],[0.0,0.0]],"tests":[{"q":[7,7,11,14],"ph":0,"dqn":[-245.0144500732422,-237.1956024169922],"rf":[0.015325670130550861,0.984674334526062],"qrow":[0.0,0.0]},{"q":[2,12,14,3],"ph":0,"dqn":[-191.3126220703125,-197.08248901367188],"rf":[0.8837623596191406,0.11623760312795639],"qrow":[0.0,0.0]},{"q":[13,6,4,12],"ph":0,"dqn":[-237.44869995117188,-239.38742065429688],"rf":[0.9990226030349731,0.0009774025529623032],"qrow":[0.0,0.0]},{"q":[6,9,8,1],"ph":0,"dqn":[-144.95506286621094,-155.64205932617188],"rf":[0.9999974966049194,2.5129213554464513e-06],"qrow":[0.0,0.0]},{"q":[12,11,12,8],"ph":1,"dqn":[-266.4064025878906,-262.3382873535156],"rf":[0.9768422245979309,0.023157835006713867],"qrow":[0.0,0.0]},{"q":[4,6,11,1],"ph":0,"dqn":[-136.33863830566406,-143.38876342773438],"rf":[0.9278749823570251,0.07212500274181366],"qrow":[0.0,0.0]},{"q":[1,6,14,2],"ph":0,"dqn":[-148.2534942626953,-149.9609832763672],"rf":[0.046292744576931,0.9537072777748108],"qrow":[0.0,0.0]},{"q":[6,13,3,7],"ph":0,"dqn":[-181.5056610107422,-188.40277099609375],"rf":[0.9999996423721313,4.0711782389735163e-07],"qrow":[0.0,0.0]},{"q":[0,11,0,4],"ph":0,"dqn":[-98.46340942382812,-107.0207290649414],"rf":[0.9999939203262329,6.0929201026738156e-06],"qrow":[0.0,0.0]},{"q":[7,1,14,11],"ph":1,"dqn":[-202.98243713378906,-188.4200439453125],"rf":[0.006005468778312206,0.9939945340156555],"qrow":[0.0,0.0]},{"q":[1,10,4,8],"ph":1,"dqn":[-145.00088500976562,-139.30923461914062],"rf":[0.1412118822336197,0.8587881326675415],"qrow":[0.0,0.0]},{"q":[4,10,2,4],"ph":1,"dqn":[-121.22087097167969,-122.37316131591797],"rf":[0.9994864463806152,0.0005135441897436976],"qrow":[0.0,0.0]},{"q":[6,7,4,1],"ph":0,"dqn":[-106.55347442626953,-115.47631072998047],"rf":[0.9999994039535522,5.750058562625782e-07],"qrow":[0.0,0.0]},{"q":[9,6,11,5],"ph":1,"dqn":[-187.12648010253906,-186.5050811767578],"rf":[0.23101717233657837,0.7689827680587769],"qrow":[0.0,0.0]},{"q":[11,13,6,0],"ph":1,"dqn":[-189.0636444091797,-196.24169921875],"rf":[1.0,3.4367650947331185e-09],"qrow":[0.0,0.0]},{"q":[7,13,6,5],"ph":0,"dqn":[-187.83131408691406,-193.06094360351562],"rf":[0.9999997615814209,1.8092264042479655e-07],"qrow":[0.0,0.0]},{"q":[6,9,11,12],"ph":0,"dqn":[-234.82029724121094,-229.08248901367188],"rf":[0.032498449087142944,0.9675015211105347],"qrow":[0.0,0.0]},{"q":[8,12,3,5],"ph":1,"dqn":[-172.54933166503906,-172.58740234375],"rf":[0.9999957084655762,4.244717274559662e-06],"qrow":[0.0,0.0]},{"q":[8,7,10,7],"ph":1,"dqn":[-192.37339782714844,-188.341796875],"rf":[0.10554313659667969,0.8944568634033203],"qrow":[0.0,0.0]},{"q":[11,0,2,8],"ph":1,"dqn":[-144.43971252441406,-143.92935180664062],"rf":[0.7008991837501526,0.299100786447525],"qrow":[0.0,0.0]},{"q":[1,10,11,11],"ph":1,"dqn":[-204.8050994873047,-193.01846313476562],"rf":[0.016790740191936493,0.9832093119621277],"qrow":[0.0,0.0]},{"q":[2,8,12,5],"ph":0,"dqn":[-167.0765838623047,-165.43637084960938],"rf":[0.06164882704615593,0.9383511543273926],"qrow":[0.0,0.0]},{"q":[7,1,3,12],"ph":1,"dqn":[-156.02906799316406,-152.70346069335938],"rf":[0.03960244730114937,0.9603976011276245],"qrow":[0.0,0.0]},{"q":[12,12,13,4],"ph":0,"dqn":[-260.1311950683594,-266.25872802734375],"rf":[0.9999996423721313,3.764901350677974e-07],"qrow":[0.0,0.0]},{"q":[9,4,13,0],"ph":1,"dqn":[-159.9726104736328,-167.45956420898438],"rf":[0.5129718780517578,0.487028032541275],"qrow":[0.0,0.0]},{"q":[9,3,10,6],"ph":1,"dqn":[-168.96226501464844,-164.87672424316406],"rf":[0.06739285588264465,0.932607114315033],"qrow":[0.0,0.0]},{"q":[14,4,7,3],"ph":1,"dqn":[-177.2924346923828,-175.69598388671875],"rf":[0.9999430179595947,5.698252425645478e-05],"qrow":[0.0,0.0]},{"q":[9,12,12,14],"ph":1,"dqn":[-292.8250427246094,-283.90673828125],"rf":[0.03790167346596718,0.9620983004570007],"qrow":[0.0,0.0]},{"q":[13,2,0,7],"ph":0,"dqn":[-156.4157257080078,-166.13153076171875],"rf":[0.9999979734420776,2.0669674540840788e-06],"qrow":[0.0,0.0]},{"q":[13,11,6,8],"ph":1,"dqn":[-241.5105743408203,-236.47328186035156],"rf":[0.999987006187439,1.3041137208347209e-05],"qrow":[0.0,0.0]},{"q":[13,0,7,10],"ph":0,"dqn":[-193.2249298095703,-188.11904907226562],"rf":[0.1848198026418686,0.8151801228523254],"qrow":[0.0,0.0]},{"q":[13,14,12,6],"ph":1,"dqn":[-283.48992919921875,-281.4955749511719],"rf":[0.9999862909317017,1.3712587133341003e-05],"qrow":[0.0,0.0]},{"q":[1,9,4,3],"ph":1,"dqn":[-103.41287231445312,-100.96387481689453],"rf":[0.903211236000061,0.09678873419761658],"qrow":[0.0,0.0]},{"q":[11,13,3,13],"ph":1,"dqn":[-268.66949462890625,-269.41900634765625],"rf":[0.9997051358222961,0.00029488178552128375],"qrow":[0.0,0.0]},{"q":[4,0,11,12],"ph":0,"dqn":[-170.2010040283203,-158.14395141601562],"rf":[0.0044472734443843365,0.9955527186393738],"qrow":[0.0,0.0]},{"q":[2,2,5,11],"ph":0,"dqn":[-132.37950134277344,-125.59967803955078],"rf":[0.017334865406155586,0.9826650619506836],"qrow":[0.0,0.0]},{"q":[0,10,11,2],"ph":1,"dqn":[-145.77711486816406,-146.2886199951172],"rf":[0.07030273973941803,0.9296972155570984],"qrow":[0.0,0.0]},{"q":[5,7,0,9],"ph":0,"dqn":[-141.3181610107422,-151.75128173828125],"rf":[0.9986355900764465,0.0013644484570249915],"qrow":[0.0,0.0]},{"q":[8,6,9,1],"ph":0,"dqn":[-145.73228454589844,-155.30465698242188],"rf":[0.9999783039093018,2.168875107599888e-05],"qrow":[0.0,0.0]},{"q":[9,11,5,0],"ph":1,"dqn":[-153.0597381591797,-159.56365966796875],"rf":[0.9999998807907104,1.0006182549204823e-07],"qrow":[0.0,0.0]}]};</script>
+<script>
+{
+const C = window.Core;
+const $ = id => document.getElementById(id);
+const COL = {dqn:"#4da3ff", qlearning:"#2ec4b6", reinforce:"#ff8a3d", lqr:"#c3b1ff", fixed:"#8d97a5", random:"#5f6a78"};
+const ORDER = ["dqn","qlearning","reinforce","lqr","fixed","random"];
+const LANES = ["North","South","East","West"];
+const SPEEDS = [[1,700],[2,380],[4,190],[8,95],[16,45],[40,18]];
+let K = null, cfg = {...C.TRAINED, arrival:[...C.TRAINED.arrival]};
+let cur = "dqn", seed = 2026, env, tie, obs, playing = false, stepMs = 380, acc = 0, last = 0;
+let trace = [], ref = [], lastDec = null, cars = [[],[],[],[]], carId = 0;
+const mainF = {v:0};
+let P = null, qtTrail = [];
+
+/* ---------- controller buttons ---------- */
+function buildCtls(){
+  $("ctls").innerHTML = ORDER.map(k => `<button class="ctl${["lqr","fixed","random"].includes(k)?" base":""}" data-k="${k}" aria-pressed="${k===cur}"><i class="sw" style="background:${COL[k]}"></i><span><b>${K[k].name}</b><small>${K[k].kind}</small></span></button>`).join("");
+  $("ctls").querySelectorAll(".ctl").forEach(b => b.addEventListener("click", () => { cur = b.dataset.k; restart(); }));
+}
+
+/* ---------- episode control ---------- */
+function restart(){
+  env = new C.Env(cfg, seed); tie = C.rng(seed ^ 0x9E3779B9); obs = env.reset();
+  trace = [0]; lastDec = null; cars = [[],[],[],[]]; mainF.v = 0; qtTrail = [];
+  ref = [0, ...C.runEpisode(K.fixed, cfg, seed).trace];
+  refEnd = C.runEpisode(K.fixed, cfg, seed).reward;
+  setPlaying(false);
+  document.querySelectorAll(".ctl").forEach(b => b.setAttribute("aria-pressed", b.dataset.k === cur));
+  $("hudWho").textContent = K[cur].name; $("hudWho").style.color = COL[cur];
+  $("keyCur").style.background = COL[cur]; $("keyCurName").textContent = K[cur].name;
+  $("seedV").textContent = "#" + seed + ".";
+  $("choice").textContent = "—"; $("why").textContent = "Press Play or Step to watch a decision."; $("opts").innerHTML = "";
+  updateUI(); drawLive();
+}
+let refEnd = 0;
+function setPlaying(p){ playing = p; $("play").textContent = p ? "Pause" : (env && env.t >= env.cfg.episodeLength ? "Replay" : "Play"); }
+
+function doStep(){
+  if (env.t >= env.cfg.episodeLength) return false;
+  const d = K[cur].act(obs, env.t, tie);
+  const before = env.phase, prevObs = obs;
+  const r = env.step(d.action);
+  syncCars(cars, env, r);
+  if (r.switched) mainF.v = 1;
+  lastDec = {d, from: before, switched: r.switched, reward: r.reward, prev: prevObs, next: r.obs};
+  obs = r.obs; trace.push(r.total);
+  if (r.done) setPlaying(false);
+  updateUI(); drawLive();
+  return true;
+}
+function spawn(arr, l){ const c = {id: carId++, d: 2000, gone:false, v:0, hue: (carId*47)%360}; arr[l].push(c); return c; }
+// animate cars: departures leave, arrivals join the back of the queue; drawn queue always equals env queue
+function syncCars(arr, E, r){
+  for (let l = 0; l < 4; l++){
+    for (let k = 0; k < r.passed[l]; k++){ const c = arr[l].find(c => !c.gone); if (c){ c.gone = true; c.v = 0; } }
+    const w = arr[l].filter(c => !c.gone);
+    while (w.length < E.q[l]) w.push(spawn(arr, l));
+    while (w.length > E.q[l]) { const c = w.pop(); arr[l].splice(arr[l].indexOf(c), 1); }
+  }
+}
+
+/* ---------- metrics + decision panels ---------- */
+function updateUI(){
+  const s = env.stats, n = env.cfg.episodeLength;
+  $("hudStep").textContent = `Step ${env.t} / ${n}`;
+  $("mR").textContent = Math.round(s.reward).toLocaleString("en-US").replace("-", "−");
+  $("mQ").textContent = env.q.reduce((a,b)=>a+b,0);
+  $("mW").textContent = (s.queueSum / Math.max(s.arrivals,1)).toFixed(2);
+  $("mS").textContent = s.switches; $("mP").textContent = s.passed; $("mA").textContent = s.arrivals;
+  if (env.t >= n){
+    const diff = s.reward - refEnd, pct = Math.round(100 * diff / Math.abs(refEnd));
+    $("vs").innerHTML = cur === "fixed" ? "This is the fixed-timer baseline." :
+      `Episode done. The fixed timer scored <b class="num">${Math.round(refEnd).toString().replace("-","−")}</b> on the same traffic: ${K[cur].name} was <b>${Math.abs(pct)}% ${diff >= 0 ? "better" : "worse"}</b>.`;
+  } else $("vs").innerHTML = `Fixed timer on this traffic ends at <b class="num">${Math.round(refEnd).toString().replace("-","−")}</b>.`;
+  // what the agent sees
+  $("obs").innerHTML = LANES.map((nm,i) => `<div class="row"><span>${nm}</span><div class="tr"><i style="width:${Math.min(100,obs[i]*100)}%;background:${i<2?"#e7edf5":"#9fb2c8"}"></i></div><span class="v num">${env.q[i]} car${env.q[i]===1?"":"s"}</span></div>`).join("");
+  const ns = env.phase === 0;
+  $("phaseChip").innerHTML = `<i style="background:var(--green)"></i><span>${ns ? "North–South" : "East–West"} is green · phase = ${env.phase}</span>`;
+  // the decision
+  if (lastDec){
+    const {d, from, switched} = lastDec, to = d.action === 0 ? "North–South" : "East–West";
+    $("choice").textContent = switched ? `Switch to ${to}` : `Keep ${to} green`;
+    $("choice").style.color = switched ? "var(--amber)" : "var(--ink)";
+    let why = d.note ? d.note + ". " : "";
+    if (d.values) why += cur === "reinforce" ? "It picks the more probable action." : cur === "lqr" ? "Green goes to the road with more cars." : "It picks the action with the higher Q-value (less negative = better).";
+    $("why").textContent = why + (switched ? ` Switching costs ${env.cfg.switchPenalty}.` : "");
+    if (d.values){
+      const fmt = v => cur === "reinforce" ? (v*100).toFixed(1) + "%" : cur === "lqr" ? Math.round(v) + " cars" : v.toFixed(2).replace("-","−");
+      $("opts").innerHTML = ["Green to North–South","Green to East–West"].map((t,i) => `<div class="opt${d.action===i?" on":""}"><span>${t}</span><b class="num">${fmt(d.values[i])}</b><span class="mute" style="font-size:13px">${d.label}${i===from?" · keep":" · switch"}</span></div>`).join("");
+    } else $("opts").innerHTML = "";
+  }
+  updateQT();
+}
+
+/* ---------- live chart ---------- */
+function lineChart(svg, series, xmax){
+  const W = svg.clientWidth, H = svg.clientHeight; if (!W || !H) return;
+  const L = 30, R = 8, T = 8, B = 20;
+  const ymax = Math.max(10, ...series.flatMap(s => s.data)); const top = Math.ceil(ymax/5)*5;
+  const x = i => L + (W-L-R) * i / xmax, y = v => T + (H-T-B) * (1 - v/top);
+  let g = "";
+  for (let k = 0; k <= 4; k++){ const v = top*k/4; g += `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#2a313b"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${Math.round(v)}</text>`; }
+  const ticks = W < 520 ? [0,100,200] : [0,50,100,150,200];
+  ticks.filter(t=>t<=xmax).forEach(t => g += `<text x="${x(t)}" y="${H-4}" text-anchor="middle">${t}</text>`);
+  series.forEach(s => { if (s.data.length > 1) g += `<polyline fill="none" stroke="${s.c}" stroke-width="${s.w||2}" ${s.dash?'stroke-dasharray="4 4"':""} stroke-linejoin="round" points="${s.data.map((v,i)=>x(i).toFixed(1)+","+y(v).toFixed(1)).join(" ")}"/>`; });
+  svg.innerHTML = g;
+}
+function drawLive(){ lineChart($("live"), [{data: ref.slice(0, Math.max(trace.length, 1)), c:"#8d97a5", w:1.5, dash:true}, {data: trace, c: COL[cur], w:2.5}], env.cfg.episodeLength); }
+
+/* ---------- intersection drawing ---------- */
+const cv = $("cv"), ctx0 = cv.getContext("2d");
+let ctx = ctx0;
+function fitCv(c){ const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1; c.width = Math.max(1, r.width*dpr); c.height = Math.max(1, r.height*dpr); }
+function fit(){ fitCv(cv); }
+function rr(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+function draw(dt){ drawJ(cv, ctx0, env, cars, mainF, dt); }
+function drawJ(cvX, ctxX, env, cars, F, dt){
+  ctx = ctxX;
+  const Wd = cvX.clientWidth, Hd = cvX.clientHeight; if (!Wd || !Hd) return;
+  const  S = Math.min(Wd, Hd), c = S/2, Rw = S*0.24, hb = Rw/2;
+  ctx.setTransform(window.devicePixelRatio||1,0,0,window.devicePixelRatio||1,0,0);
+  ctx.fillStyle = "#0b0e12"; ctx.fillRect(0,0,Wd,Hd);
+  ctx.translate((Wd-S)/2, (Hd-S)/2);
+  // city blocks
+  ctx.fillStyle = "#11161c"; ctx.fillRect(0,0,S,S);
+  const blk = (x,y,w,h) => { ctx.fillStyle = "#171d25"; rr(x,y,w,h,10); ctx.fill(); ctx.fillStyle = "#1d2530";
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++){ const bw=(w-40)/3, bh=(h-40)/3; rr(x+10+i*(bw+10), y+10+j*(bh+10), bw, bh, 6); ctx.fill(); } };
+  const m = 14, bs = c - hb - m*2;
+  blk(m, m, bs, bs); blk(c+hb+m, m, bs, bs); blk(m, c+hb+m, bs, bs); blk(c+hb+m, c+hb+m, bs, bs);
+  // roads
+  ctx.fillStyle = "#262b33"; ctx.fillRect(c-hb, 0, Rw, S); ctx.fillRect(0, c-hb, S, Rw);
+  ctx.strokeStyle = "#3a414c"; ctx.lineWidth = 2;
+  [[c-hb,0,c-hb,c-hb],[c+hb,0,c+hb,c-hb],[c-hb,c+hb,c-hb,S],[c+hb,c+hb,c+hb,S],[0,c-hb,c-hb,c-hb],[0,c+hb,c-hb,c+hb],[c+hb,c-hb,S,c-hb],[c+hb,c+hb,S,c+hb]].forEach(l=>{ctx.beginPath();ctx.moveTo(l[0],l[1]);ctx.lineTo(l[2],l[3]);ctx.stroke();});
+  // centre lines
+  ctx.strokeStyle = "#c9a227"; ctx.lineWidth = 2; ctx.setLineDash([12,10]);
+  [[c,0,c,c-hb-10],[c,c+hb+10,c,S],[0,c,c-hb-10,c],[c+hb+10,c,S,c]].forEach(l=>{ctx.beginPath();ctx.moveTo(l[0],l[1]);ctx.lineTo(l[2],l[3]);ctx.stroke();});
+  ctx.setLineDash([]);
+  // crosswalks + stop lines
+  ctx.fillStyle = "#cfd5dd"; const cw = Rw/9;
+  for (let i = 0; i < 8; i++){ const o = c-hb+cw*0.6+i*cw; ctx.fillRect(o, c-hb-14, cw*0.55, 10); ctx.fillRect(o, c+hb+4, cw*0.55, 10); ctx.fillRect(c-hb-14, o, 10, cw*0.55); ctx.fillRect(c+hb+4, o, 10, cw*0.55); }
+  ctx.fillStyle = "#eef1f5"; ctx.fillRect(c-hb, c-hb-20, hb, 3); ctx.fillRect(c, c+hb+17, hb, 3); ctx.fillRect(c+hb+17, c-hb, 3, hb); ctx.fillRect(c-hb-20, c, 3, hb);
+  // cars: lane geometry (approach direction vectors)
+  const gap = S*0.035, len = S*0.06, wid = Rw*0.16, sp = len*1.3;
+  const geo = [
+    {x0:c-hb/2, y0:c-hb-gap, dx:0, dy:-1}, // North approach, cars head south (down)
+    {x0:c+hb/2, y0:c+hb+gap, dx:0, dy:1},  // South approach, cars head north
+    {x0:c+hb+gap, y0:c-hb/2, dx:1, dy:0},  // East approach, cars head west
+    {x0:c-hb-gap, y0:c+hb/2, dx:-1, dy:0}  // West approach, cars head east
+  ];
+  const vis = Math.floor((c - hb - gap - 10) / sp);
+  for (let l = 0; l < 4; l++){
+    const G = geo[l]; let slot = 0;
+    cars[l] = cars[l].filter(cr => !(cr.gone && cr.d < -S));
+    for (const cr of cars[l]){
+      if (cr.gone){ cr.v = Math.min(cr.v + dt*0.004, 1); cr.d -= cr.v * dt * S * 0.0016; }
+      else { const tgt = slot*sp + len/2; if (cr.d > 1999) cr.d = Math.max(tgt + sp*2, c); cr.d += (tgt - cr.d) * Math.min(1, dt*0.012); slot++; if (slot > vis) continue; }
+      const px = G.x0 + G.dx*cr.d, py = G.y0 + G.dy*cr.d;
+      const horiz = G.dx !== 0, w = horiz ? len : wid, h = horiz ? wid : len;
+      ctx.save(); ctx.translate(px, py);
+      ctx.fillStyle = "rgba(0,0,0,.35)"; rr(-w/2+2, -h/2+3, w, h, 4); ctx.fill();
+      ctx.fillStyle = `hsl(${cr.hue} 55% 58%)`; rr(-w/2, -h/2, w, h, 4); ctx.fill();
+      ctx.fillStyle = "rgba(10,14,20,.55)"; const ww = horiz ? w*0.3 : w*0.7, wh = horiz ? h*0.7 : h*0.3;
+      ctx.fillRect(-ww/2 - G.dx*w*0.12, -wh/2 - G.dy*h*0.12, ww, wh);
+      ctx.restore();
+    }
+    // queue count badge
+    const q = env ? env.q[l] : 0, bx = G.x0 + G.dx*(c - hb - gap - 4) , by = G.y0 + G.dy*(c - hb - gap - 4);
+    const extra = q - vis;
+    const lx = l<2 ? G.x0 + (l===0? -wid*1.6 : wid*1.6) : G.x0 + G.dx*40, ly = l<2 ? G.y0 + G.dy*40 : G.y0 + (l===2? -wid*1.6 : wid*1.6);
+    ctx.font = "700 13px Overpass, Arial"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(14,17,21,.85)"; rr(lx-22, ly-11, 44, 22, 11); ctx.fill();
+    ctx.fillStyle = q >= 12 ? "#f05a52" : q >= 6 ? "#f5b83d" : "#eef1f5"; ctx.fillText(String(q), lx, ly+1);
+    if (extra > 0){ ctx.fillStyle = "rgba(14,17,21,.85)"; rr(bx-24, by-11, 48, 22, 11); ctx.fill(); ctx.fillStyle = "#f5b83d"; ctx.fillText("+" + extra, bx, by+1); }
+  }
+  // signal heads
+  const ph = env ? env.phase : 0; F.v = Math.max(0, F.v - dt/400); const flash = F.v;
+  const heads = [[c-hb-30, c-hb-48, 0],[c+hb+30, c+hb+48, 1],[c+hb+48, c-hb-30, 2],[c-hb-48, c+hb+30, 3]];
+  heads.forEach(([x,y,l]) => {
+    const green = (l<2) === (ph===0), amber = !green && flash > 0;
+    ctx.fillStyle = "#0b0e12"; rr(x-9, y-25, 18, 50, 6); ctx.fill(); ctx.strokeStyle = "#3a414c"; ctx.lineWidth = 1; ctx.stroke();
+    [["#f05a52", !green && !amber], ["#f5b83d", amber], ["#3ccf7f", green]].forEach(([col,on],i) => {
+      ctx.beginPath(); ctx.arc(x, y-14+i*14, 5, 0, Math.PI*2); ctx.fillStyle = on ? col : "#232831"; ctx.fill();
+      if (on){ ctx.save(); ctx.globalAlpha = .35; ctx.beginPath(); ctx.arc(x, y-14+i*14, 10, 0, Math.PI*2); ctx.fill(); ctx.restore(); }
+    });
+  });
+}
+
+/* ---------- loop ---------- */
+function frame(ts){
+  const dt = Math.min(64, ts - (last || ts)); last = ts;
+  if (playing && env){ acc += dt; let n = 0; while (acc >= stepMs && n < 6){ acc -= stepMs; n++; if (!doStep()){ setPlaying(false); break; } } }
+  if (env) draw(dt);
+  chFrame(dt);
+  requestAnimationFrame(frame);
+}
+
+/* ---------- race ---------- */
+function race(newSeed){
+  if (newSeed) raceSeed = Math.floor(Math.random()*90000)+1000;
+  const n = +$("nEp").value, res = {};
+  ORDER.forEach(k => { const R = []; let W = 0, Sw = 0, P = 0, tr = null;
+    for (let i = 0; i < n; i++){ const e = C.runEpisode(K[k], cfg, raceSeed + i); R.push(e.reward); W += e.avgWait; Sw += e.switches; P += e.passed; if (!tr) tr = e.trace; }
+    const m = R.reduce((a,b)=>a+b,0)/n, sd = Math.sqrt(R.reduce((a,b)=>a+(b-m)**2,0)/n);
+    res[k] = {m, sd, w: W/n, s: Sw/n, p: P/n, tr}; });
+  const rank = [...ORDER].sort((a,b) => res[b].m - res[a].m), worst = Math.min(...ORDER.map(k=>res[k].m));
+  $("lb").innerHTML = `<div class="lbh"><span>#</span><span>Controller</span><span>Mean reward</span><span>Reward</span><span>Wait</span><span>Switches</span></div>` +
+    rank.map((k,i) => `<div class="lbr"><span class="rk">${i+1}</span><span class="nm"><i style="background:${COL[k]}"></i>${K[k].name}</span><div class="tr"><i style="width:${Math.max(4, 100*res[k].m/worst)}%;background:${COL[k]}"></i></div><span class="r num">${Math.round(res[k].m).toString().replace("-","−")}</span><span class="s num">${res[k].w.toFixed(2)}</span><span class="s num">${res[k].s.toFixed(0)}</span></div>`).join("");
+  const best = rank[0], f = res.fixed.m, gain = Math.round(100*(res[best].m - f)/Math.abs(f));
+  $("finding").innerHTML = `<b>${K[best].name}</b> wins on this traffic (${n} episode${n>1?"s":""}, traffic #${raceSeed}). It loses ${gain}% less reward than the fixed timer. Bars are shorter for better controllers: length shows the penalty paid.`;
+  lineChart($("ov"), ORDER.map(k => ({data:res[k].tr, c:COL[k], w: ["dqn","qlearning","reinforce"].includes(k)?2:1.3})), cfg.episodeLength);
+  $("legend").innerHTML = ORDER.map(k => `<span class="key"><i style="background:${COL[k]}"></i>${K[k].name}</span>`).join("");
+  lastRace = res;
+}
+let raceSeed = 5000, lastRace = null;
+
+/* ---------- settings ---------- */
+function applySettings(){
+  const ns = +$("aNS").value, ew = +$("aEW").value, pen = +$("pen").value;
+  $("aNSv").textContent = ns.toFixed(2); $("aEWv").textContent = ew.toFixed(2); $("penV").textContent = pen;
+  cfg = {...C.TRAINED, arrival:[ns,ns,ew,ew], switchPenalty: pen};
+  restart(); race(false);
+}
+
+
+/* ---------- Q-table live view ---------- */
+const QCOL = [[63,184,175],[242,165,65]];   // teal = N–S green, amber = E–W green
+const f2 = v => (Math.abs(v) < 0.005 ? 0 : v).toFixed(2).replace("-","−");
+const p2 = v => v < 0 ? "(" + f2(v) + ")" : f2(v);
+let qMarg = 4;
+function initQT(){
+  const Q = P.qtable; let vis = 0; const m = [];
+  Q.forEach(r => { if (!(r[0] === 0 && r[1] === 0)){ vis++; m.push(Math.abs(r[0]-r[1])); } });
+  m.sort((a,b)=>a-b); qMarg = Math.max(0.5, m[Math.floor(m.length*0.9)] || 4);
+  $("qsVis").textContent = vis;
+  ["qm0","qm1"].forEach((id, ph) => {
+    const c = $(id);
+    const show = ev => { const cell = qCell(c, ev); if (!cell) { hideTip(); return; } tipFor(cell.ns, cell.ew, ph, ev); };
+    c.addEventListener("mousemove", show); c.addEventListener("mouseleave", hideTip);
+    c.addEventListener("click", show);
+  });
+  fitCv($("qm0")); fitCv($("qm1")); drawQT();
+}
+function qGeom(c){ const W = c.clientWidth, H = c.clientHeight, L = 24, B = 20, T = 4, R = 4; const n = 21; const sz = Math.min((W-L-R)/n, (H-T-B)/n); return {L, T, sz, n, W, H, B}; }
+function qCell(c, ev){
+  const r = c.getBoundingClientRect(), g = qGeom(c), x = ev.clientX - r.left - g.L, y = ev.clientY - r.top - g.T;
+  const ew = Math.floor(x / g.sz), row = Math.floor(y / g.sz);
+  if (ew < 0 || ew > 20 || row < 0 || row > 20) return null;
+  return {ew, ns: 20 - row};
+}
+function rowIdx(ns, ew, ph){ return (ns*21 + ew)*2 + ph; }
+function drawQT(){
+  if (!P) return;
+  const curK = env ? C.qIndex(obs) : null, curPh = env ? env.phase : 0;
+  [0,1].forEach(ph => {
+    const c = $("qm" + ph), g = qGeom(c), x = c.getContext("2d"), dpr = window.devicePixelRatio || 1;
+    x.setTransform(dpr,0,0,dpr,0,0); x.clearRect(0,0,g.W,g.H);
+    for (let ns = 0; ns <= 20; ns++) for (let ew = 0; ew <= 20; ew++){
+      const q = P.qtable[rowIdx(ns, ew, ph)], px = g.L + ew*g.sz, py = g.T + (20-ns)*g.sz;
+      if (q[0] === 0 && q[1] === 0){ x.fillStyle = "#1c2129"; }
+      else { const a = q[1] > q[0] ? 1 : 0, k = Math.min(1, Math.abs(q[0]-q[1]) / qMarg), al = 0.35 + 0.65*Math.sqrt(k), col = QCOL[a];
+        x.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${al.toFixed(3)})`; }
+      x.fillRect(px + 0.5, py + 0.5, g.sz - 1, g.sz - 1);
+    }
+    // axes
+    x.fillStyle = "#a3adba"; x.font = "11px Overpass, Arial"; x.textBaseline = "middle"; x.textAlign = "right";
+    [0,10,20].forEach(v => x.fillText(v, g.L - 5, g.T + (20-v)*g.sz + g.sz/2));
+    x.textAlign = "center"; x.textBaseline = "top";
+    [0,10,20].forEach(v => x.fillText(v, g.L + v*g.sz + g.sz/2, g.T + 21*g.sz + 5));
+    x.save(); x.translate(8, g.T + 10.5*g.sz); x.rotate(-Math.PI/2); x.textBaseline = "middle"; x.fillText("N–S cars", 0, 0); x.restore();
+    // trail + live ring (only on the grid of the current phase)
+    qtTrail.forEach((t, i) => { if (t.ph !== ph) return; const al = (i+1)/qtTrail.length*0.5;
+      x.fillStyle = `rgba(255,255,255,${al.toFixed(2)})`; x.beginPath(); x.arc(g.L + t.ew*g.sz + g.sz/2, g.T + (20-t.ns)*g.sz + g.sz/2, Math.max(1.5, g.sz*0.18), 0, Math.PI*2); x.fill(); });
+    if (curK && curPh === ph){
+      const cx = g.L + curK.ew*g.sz + g.sz/2, cy = g.T + (20-curK.ns)*g.sz + g.sz/2;
+      x.strokeStyle = "#ffffff"; x.lineWidth = 2.5; x.beginPath(); x.arc(cx, cy, g.sz*0.95, 0, Math.PI*2); x.stroke();
+      x.strokeStyle = "rgba(255,255,255,.25)"; x.lineWidth = 6; x.beginPath(); x.arc(cx, cy, g.sz*1.5, 0, Math.PI*2); x.stroke();
+    }
+  });
+}
+function tipFor(ns, ew, ph, ev){
+  const q = P.qtable[rowIdx(ns, ew, ph)], t = $("tip"), unseen = q[0] === 0 && q[1] === 0;
+  const a = q[1] > q[0] ? 1 : 0;
+  t.innerHTML = `<b>${ns} cars N–S · ${ew} cars E–W</b><br>${ph ? "East–West" : "North–South"} is green · row ${rowIdx(ns,ew,ph)}<br>` +
+    (unseen ? "Never visited in training: both values are still 0, so the agent would guess." :
+    `Q(green N–S) = <b class="num">${f2(q[0])}</b><br>Q(green E–W) = <b class="num">${f2(q[1])}</b><br>Picks: <b style="color:rgb(${QCOL[a].join(",")})">green ${a ? "East–West" : "North–South"}</b>`);
+  const vw = window.innerWidth; let lx = ev.clientX + 14, ly = ev.clientY + 14;
+  t.style.opacity = 1; const w = t.offsetWidth, h = t.offsetHeight;
+  if (lx + w > vw - 8) lx = ev.clientX - w - 14; if (ly + h > window.innerHeight - 8) ly = ev.clientY - h - 14;
+  t.style.left = lx + "px"; t.style.top = ly + "px";
+}
+function hideTip(){ $("tip").style.opacity = 0; }
+function updateQT(){
+  if (!P || !env) return;
+  const k = C.qIndex(obs);
+  if (!qtTrail.length || qtTrail[qtTrail.length-1].ns !== k.ns || qtTrail[qtTrail.length-1].ew !== k.ew || qtTrail[qtTrail.length-1].ph !== env.phase){
+    qtTrail.push({ns:k.ns, ew:k.ew, ph:env.phase}); if (qtTrail.length > 14) qtTrail.shift(); }
+  $("qsRow").textContent = "#" + k.idx;
+  drawQT();
+  if (!lastDec){ $("eq").innerHTML = ""; $("eqHint").textContent = "Press Play or Step on the junction above."; return; }
+  const {d, reward, prev, next} = lastDec, s = C.qIndex(prev), s2 = C.qIndex(next), a = d.action;
+  const Qs = P.qtable[s.idx], Qn = P.qtable[s2.idx], mx = Math.max(Qn[0], Qn[1]);
+  const done = env.t >= env.cfg.episodeLength;
+  const target = done ? reward : reward + 0.9*mx, td = target - Qs[a], nq = Qs[a] + 0.1*td;
+  const ph = v => v ? "E–W green" : "N–S green";
+  $("eqHint").textContent = `Step ${env.t}: ${K[cur].name} chose green ${a ? "East–West" : "North–South"}.`;
+  $("eq").innerHTML = [
+    ["State s", `${s.ns} N–S · ${s.ew} E–W · ${ph(prev[4])} → row ${s.idx}`],
+    ["Action a", `green ${a ? "E–W" : "N–S"}${a !== (prev[4]|0) ? " (switch, −" + env.cfg.switchPenalty + ")" : " (keep)"}`],
+    ["Reward r", `${f2(reward)}`],
+    ["Next s′", `${s2.ns} N–S · ${s2.ew} E–W · ${ph(next[4])} → max Q = ${f2(mx)}`],
+    ["Target", done ? `r = ${f2(target)} (episode ended)` : `r + γ·max Q(s′) = ${f2(reward)} + 0.9 × ${p2(mx)} = ${f2(target)}`, "hl"],
+    ["TD error", `target − Q(s,a) = ${f2(target)} − ${p2(Qs[a])} = ${f2(td)}`],
+    ["New Q(s,a)", `Q + α·TD = ${f2(Qs[a])} + 0.1 × ${p2(td)} = ${f2(nq)}`, "eqres"]
+  ].map(([k,v,c]) => `<div class="eqr ${c||""}"><span>${k}</span><code>${v}</code></div>`).join("");
+}
+
+/* ---------- Human vs AI challenge ---------- */
+const CH = {state:"idle", len:120, ms:420, acc:0, act:0, hE:null, aE:null, hCars:[[],[],[],[]], aCars:[[],[],[],[]], hF:{v:0}, aF:{v:0}, tie:null, aObs:null, hT:[0], aT:[0], opp:"qlearning", count:0, result:null, seed:0};
+const hCtx = $("hCv").getContext("2d"), aCtx = $("aCv").getContext("2d");
+function chCfg(){ return {...cfg, episodeLength: CH.len}; }
+function chIdle(){
+  CH.opp = $("opp").value; CH.seed = Math.floor(Math.random()*90000) + 1000;
+  CH.hE = new C.Env(chCfg(), CH.seed); CH.aE = new C.Env(chCfg(), CH.seed);
+  CH.hE.reset(); CH.aObs = CH.aE.reset(); CH.hCars = [[],[],[],[]]; CH.aCars = [[],[],[],[]];
+  CH.act = 0; CH.hT = [0]; CH.aT = [0];
+  $("aName").textContent = K[CH.opp].name; $("aName").style.color = COL[CH.opp];
+  chScores(); chPads(); $("chProg").style.width = "0%";
+}
+function chPads(){
+  const on = CH.state === "run" || CH.state === "count";
+  $("padNS").disabled = $("padEW").disabled = !on;
+  $("padNS").setAttribute("aria-pressed", CH.act === 0); $("padEW").setAttribute("aria-pressed", CH.act === 1);
+}
+function chSet(a){ CH.act = a; chPads(); }
+function chScores(){
+  const fm = v => Math.round(v).toString().replace("-","−");
+  $("hR").textContent = fm(CH.hE.stats.reward); $("aR").textContent = fm(CH.aE.stats.reward);
+}
+function chStart(){
+  if (playing) setPlaying(false);
+  CH.state = "idle"; chIdle(); $("verdict").classList.remove("on"); CH.result = null;
+  CH.ms = +$("pace").value; CH.tie = C.rng(CH.seed ^ 0x9E3779B9);
+  CH.state = "count"; CH.count = 3000; CH.acc = 0; chPads();
+  $("chGo").textContent = "Restart"; $("aInfo").innerHTML = `Same cars, same rules. <b>${K[CH.opp].name}</b> is ready.`;
+  $("cd").classList.add("on"); $("cd").textContent = "3";
+  document.getElementById("challenge").scrollIntoView({behavior:"smooth", block:"start"});
+}
+function chStep(){
+  const rH = CH.hE.step(CH.act); syncCars(CH.hCars, CH.hE, rH); if (rH.switched) CH.hF.v = 1; CH.hT.push(rH.total);
+  const d = K[CH.opp].act(CH.aObs, CH.aE.t, CH.tie), before = CH.aE.phase;
+  const rA = CH.aE.step(d.action); syncCars(CH.aCars, CH.aE, rA); if (rA.switched) CH.aF.v = 1; CH.aT.push(rA.total); CH.aObs = rA.obs;
+  chScores(); $("chProg").style.width = (100*CH.hE.t/CH.len) + "%";
+  const fmtV = v => CH.opp === "reinforce" ? (v*100).toFixed(0) + "%" : f2(v);
+  $("aInfo").innerHTML = `Step <b class="num">${CH.aE.t}</b>: ${rA.switched ? "<b style='color:var(--amber)'>switched</b> to" : "kept"} green <b>${d.action ? "East–West" : "North–South"}</b>` +
+    (d.values ? `<br>${d.label}: N–S <b class="num">${fmtV(d.values[0])}</b> · E–W <b class="num">${fmtV(d.values[1])}</b>` : "") +
+    `<br>Cars waiting: you <b class="num">${rH.total}</b> · agent <b class="num">${rA.total}</b>`;
+  if (rH.done) chEnd();
+}
+function chFrame(dt){
+  if (CH.state === "count"){
+    CH.count -= dt; const n = Math.ceil(CH.count/1000);
+    $("cd").textContent = n > 0 ? n : "Go"; if (CH.count <= -350){ $("cd").classList.remove("on"); CH.state = "run"; CH.acc = 0; }
+  } else if (CH.state === "run"){
+    CH.acc += dt; let n = 0; while (CH.acc >= CH.ms && n < 3 && CH.state === "run"){ CH.acc -= CH.ms; n++; chStep(); }
+  }
+  if (CH.hE){ drawJ($("hCv"), hCtx, CH.hE, CH.hCars, CH.hF, dt); drawJ($("aCv"), aCtx, CH.aE, CH.aCars, CH.aF, dt); }
+}
+function chEnd(){
+  CH.state = "done"; chPads(); $("chGo").textContent = "Play again";
+  const fx = C.runEpisode(K.fixed, chCfg(), CH.seed);
+  const row = (E) => ({r: E.stats.reward, w: E.stats.queueSum / Math.max(E.stats.arrivals,1), s: E.stats.switches});
+  const H = row(CH.hE), A = row(CH.aE), Fx = {r: fx.reward, w: fx.avgWait, s: fx.switches};
+  CH.result = {H, A, Fx, fT: [0, ...fx.trace]};
+  const diff = H.r - A.r, nm = K[CH.opp].name;
+  $("vBig").innerHTML = diff > 0 ? `You beat ${nm} by <span class="num">${Math.round(diff)}</span> points. Impressive.` :
+    diff === 0 ? `A draw with ${nm}.` : `${nm} wins by <span class="num">${Math.round(-diff)}</span> points.`;
+  const fm = v => Math.round(v).toString().replace("-","−");
+  $("vBody").innerHTML = [["You", H, "#eef1f5"], [nm, A, COL[CH.opp]], ["Fixed timer", Fx, COL.fixed]].map(([n,v,c]) =>
+    `<tr><td><b style="color:${c}">${n}</b></td><td class="num">${fm(v.r)}</td><td class="num">${v.w.toFixed(2)}</td><td class="num">${v.s}</td></tr>`).join("");
+  let best = null; try { best = JSON.parse(localStorage.getItem("trlBest") || "null"); if (!best || H.r > best) { localStorage.setItem("trlBest", JSON.stringify(H.r)); } } catch(e){}
+  $("vBest").textContent = (best === null || H.r > best ? "New personal best on this device. " : `Your best so far: ${fm(best)}. `) +
+    `Reward = −(cars waiting each step) − ${cfg.switchPenalty} per switch, over ${CH.len} steps. Traffic #${CH.seed}.`;
+  $("verdict").classList.add("on"); chChart();
+}
+function chChart(){
+  const R = CH.result; if (!R) return;
+  lineChart($("vChart"), [{data:R.fT, c:COL.fixed, w:1.3, dash:true}, {data:CH.aT, c:COL[CH.opp], w:2.2}, {data:CH.hT, c:"#eef1f5", w:2.2}], CH.len);
+  $("vLeg").innerHTML = [["You","#eef1f5"],[K[CH.opp].name, COL[CH.opp]],["Fixed timer", COL.fixed]].map(([n,c]) => `<span class="key"><i style="background:${c}"></i>${n}</span>`).join("");
+}
+$("chGo").addEventListener("click", chStart);
+$("padNS").addEventListener("click", () => chSet(0));
+$("padEW").addEventListener("click", () => chSet(1));
+$("opp").addEventListener("change", () => { if (CH.state !== "run" && CH.state !== "count") { CH.state = "idle"; chIdle(); } });
+$("pace").addEventListener("change", () => { CH.ms = +$("pace").value; });
+
+/* ---------- events ---------- */
+$("play").addEventListener("click", () => { if (!env) return; if (env.t >= env.cfg.episodeLength) { restart(); setPlaying(true); } else setPlaying(!playing); });
+$("stepB").addEventListener("click", () => { if (!env) return; setPlaying(false); doStep(); });
+$("reset").addEventListener("click", () => { if (env) restart(); });
+$("newT").addEventListener("click", () => { if (!env) return; seed = Math.floor(Math.random()*90000)+1000; restart(); });
+$("spd").addEventListener("input", e => { const [x,ms] = SPEEDS[+e.target.value]; stepMs = ms; $("spdV").textContent = x + "×"; });
+["aNS","aEW","pen"].forEach(id => $(id).addEventListener("input", applySettings));
+$("trained").addEventListener("click", () => { $("aNS").value = 0.45; $("aEW").value = 0.25; $("pen").value = 2; applySettings(); });
+$("race").addEventListener("click", () => race(true));
+$("nEp").addEventListener("change", () => race(false));
+document.addEventListener("keydown", e => {
+  if (["INPUT","SELECT","TEXTAREA"].includes(document.activeElement.tagName)) return;
+  if (CH.state === "run" || CH.state === "count"){
+    if (e.key === "ArrowUp"){ e.preventDefault(); chSet(0); }
+    else if (e.key === "ArrowRight"){ e.preventDefault(); chSet(1); }
+    else if (e.code === "Space"){ e.preventDefault(); chSet(1 - CH.act); }
+    return;
+  }
+  if (!env) return;
+  if (e.code === "Space"){ e.preventDefault(); $("play").click(); }
+  else if (e.key === "ArrowRight"){ setPlaying(false); doStep(); }
+  else if (e.key === "r" || e.key === "R") restart();
+});
+const roC = new ResizeObserver(() => { fit(); fitCv($("hCv")); fitCv($("aCv")); fitCv($("qm0")); fitCv($("qm1")); if (P) drawQT(); });
+["cvbox","hBox","aBox"].forEach(id => roC.observe($(id))); roC.observe($("qm0")); roC.observe($("qm1"));
+const roL = new ResizeObserver(() => { if (env) drawLive(); if (lastRace) lineChart($("ov"), ORDER.map(k => ({data:lastRace[k].tr, c:COL[k], w:["dqn","qlearning","reinforce"].includes(k)?2:1.3})), cfg.episodeLength); });
+roL.observe($("live")); roL.observe($("ov"));
+const roV = new ResizeObserver(() => { if (CH.result) chChart(); }); roV.observe($("vChart"));
+
+/* ---------- boot ---------- */
+Promise.resolve(window.__POL__).then(PP => {
+  P = PP; K = C.makeControllers(P);
+  initQT(); chIdle();
+  const st = $("status"); st.classList.add("ok"); st.querySelector("span").textContent = "Trained agents loaded · seed-42 models";
+  buildCtls(); fit(); restart(); race(false);
+  // open mid-episode so the junction is busy
+  for (let i = 0; i < 60; i++) doStep();
+  setPlaying(true);
+  requestAnimationFrame(frame);
+}).catch(err => { $("status").querySelector("span").textContent = "Could not load the trained agents (" + err.message + ")."; });
+}
+</script>
+</body>
+</html>
